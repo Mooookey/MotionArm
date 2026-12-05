@@ -87,7 +87,7 @@ def generate(profile):
                             for k in ("open_us", "close_us", "max_closed_hold_ms"))
     require(opened == rows[3][5] and rows[3][3] <= closed <= rows[3][4] and opened != closed,
             "gripper measured open/close and open home")
-    require(hold == 5000, "gripper software deadline must be 5000 ms (not a thermal safety certification)")
+    require(hold == 30000, "gripper software deadline must be 30000 ms (not a thermal safety certification)")
     tick = period / 4096
     require(all(math.ceil(row[3] / tick) < math.floor(row[4] / tick) for row in rows) and
             math.ceil(min(opened, closed) / tick) < math.floor(max(opened, closed) / tick),
@@ -149,7 +149,7 @@ def generate_trial(profile):
     require(profile.get("full_workspace_verified") is False and profile.get("load_verified") is False and
             profile.get("thermal_safety_verified") is False, "unverified certification fields remain false")
     require(profile.get("onsite_confirmation_required") is True, "runtime confirmation gate")
-    require(integer(profile.get("gripper_limit_ms"), "gripper_limit_ms") == 5000, "5000ms non-renewable deadline")
+    require(integer(profile.get("gripper_limit_ms"), "gripper_limit_ms") == 30000, "30000ms non-renewable deadline")
     require(profile.get("tick_nominal_us") == CALIBRATOR_TICK_US, "historical nominal timebase")
     require(profile.get("base_mapping") == [[-45, 1010], [0, 1610], [45, 2000]], "piecewise base anchors")
     require(profile.get("shoulder_mapping") == [[0, 1630], [45, 1030]], "upright shoulder anchor")

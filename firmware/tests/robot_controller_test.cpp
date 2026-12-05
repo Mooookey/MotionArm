@@ -40,7 +40,8 @@ struct Rig {
     }
   }
   void a() { ++f.ac;now+=40;c.tick(now);send(); }
-  void b() { ++f.bc;now+=40;c.tick(now);send(); }
+  void releaseB() { f.flags &= ~motionarm::buttonB;now+=40;c.tick(now);send(); }
+  void b() { f.flags |= motionarm::buttonB; ++f.bc;now+=40;c.tick(now);send(); }
 };
 void codec() {
   assert(motionarm::crc(reinterpret_cast<const uint8_t*>("123456789"),9)==0x29b1);
@@ -114,21 +115,24 @@ void stableGate() {
 }
 void gripper() {
   Rig r;r.b();const uint32_t started=r.c.gripStarted;assert(r.c.openReq==0&&r.c.gripCycle==1);
-  r.advance(4999);assert(r.c.openReq==0);assert(r.c.gripRemainingMs(r.now)==1);
-  r.c.tick(started+5000);r.now=started+5000;
+  r.advance(29999);assert(r.c.openReq==0);assert(r.c.gripRemainingMs(r.now)==1);
+  r.c.tick(started+30000);r.now=started+30000;
   assert(r.c.openReq==1);assert(!std::strcmp(r.c.gripReason,"GRIPPER_TIMEOUT"));
-  r.b();assert(r.c.openReq==1&&r.c.gripCycle==1); // Click during opening is consumed.
-  r.advance(300);assert(r.c.openOut==1&&r.c.gripCanClose());
-  r.b();assert(r.c.gripCycle==2&&r.c.openReq==0);
-  r.advance(100);r.b();assert(r.c.openReq==1);const auto cycle=r.c.gripCycle;
-  r.b();assert(r.c.openReq==1&&r.c.gripCycle==cycle);
-  r.advance(300);r.b();assert(r.c.openReq==0);
+  r.advance(400);assert(r.c.openOut==1&&!r.c.gripCanClose());
+  r.b();assert(r.c.openReq==1&&r.c.gripCycle==1); // Held count cannot reclose.
+  r.releaseB();r.b();assert(r.c.gripCycle==2&&r.c.openReq==0);
+  r.advance(100);r.releaseB();assert(r.c.openReq==1);
+  assert(!std::strcmp(r.c.gripReason,"B_RELEASE"));
+  const auto cycle=r.c.gripCycle;
+  r.b();assert(r.c.openReq==1&&r.c.gripCycle==cycle); // Press during opening consumed.
+  r.advance(300);assert(!r.c.gripCanClose());r.releaseB();r.b();assert(r.c.openReq==0);
   r.advance(60);r.f.bc+=2;r.now+=40;r.send();assert(r.c.openReq==1);
   assert(!std::strcmp(r.c.gripReason,"BUTTON_EVENTS_COALESCED"));
-  r.advance(300);r.b();r.advance(100);
+  r.releaseB();r.advance(300);r.b();r.advance(100);
   r.c.stop("STOP",r.now);assert(!r.c.enabled&&!r.c.hasReference&&r.c.openReq==1);
-  r.advance(300);assert(r.c.openOut==1&&r.c.gripCanClose());
-  assert(r.c.canEnable(r.now+400)==false); // No stable 480ms window after stop yet.
+  r.releaseB();r.advance(300);assert(r.c.openOut==1&&r.c.gripCanClose());
+  Rig tap; tap.f.bc++;tap.now+=40;tap.send();assert(tap.c.openReq==1); // Released tap never closes.
+  Rig raw;raw.f.flags|=motionarm::buttonB;raw.now+=40;raw.send();assert(raw.c.openReq==1);
 }
 void failureAndOrdering() {
   Rig r;r.a();r.b();r.advance(200);
@@ -140,7 +144,7 @@ void failureAndOrdering() {
   near(float(r.c.ageMs(r.now+210)),210);
   r.c.tick(r.now+250);assert(!r.c.enabled&&!r.c.hasReference&&r.c.openReq==1);
   r.now+=280;r.send();assert(!r.c.enabled);
-  r.advance(600);assert(r.c.initialize(r.now));r.a();r.b();
+  r.releaseB();r.advance(600);assert(r.c.initialize(r.now));r.a();r.b();
   Frame reboot=r.f;reboot.boot=8;reboot.seq=1;reboot.uptime=1;
   r.now+=40;assert(r.c.receive(reboot,r.now,r.now));assert(!r.c.enabled&&r.c.openReq==1&&r.c.restarts==1);
   assert(!r.c.receive(prior,r.now,r.now)); // Retired boot cannot reinstate an old session.
@@ -149,7 +153,7 @@ void failureAndOrdering() {
   assert(wrap.receive(f,24,24));assert(wrap.ageMs(34)==10);
   Rig counters;counters.f.ac=counters.f.bc=0xffffffff;counters.now+=40;counters.send();
   assert(!counters.c.enabled); // Backwards jump is not a wrap.
-  Rig timeWrap(0xfffffb00);timeWrap.a();timeWrap.b();timeWrap.advance(5000);
+  Rig timeWrap(0xfffffb00);timeWrap.a();timeWrap.b();timeWrap.advance(30000);
   assert(timeWrap.c.openReq==1&&timeWrap.c.armed); // Deadline survives millis wrap.
   Rig counterWrap(0,nullptr,UINT32_MAX);counterWrap.a();counterWrap.b();
   assert(counterWrap.c.enabled&&counterWrap.c.armed&&counterWrap.c.openReq==0);

@@ -130,10 +130,36 @@ class GripperProtectionTests(unittest.TestCase):
     def click(self, delta=1):
         self.advance(bc=(self.f["bc"]+delta) & 0xffffffff, b=1)
 
-    def test_five_seconds_includes_closing_and_pause_does_not_renew(self):
+    def test_release_opens_and_timeout_held_button_cannot_reclose(self):
+        self.click()
+        self.advance(b=1)
+        started = self.c.gripper_started
+        self.advance(b=0)
+        self.assertEqual(self.c.open_req, 1)
+        self.assertEqual(self.c.gripper_reason, "B_RELEASE")
+        for _ in range(15):
+            self.advance(b=0)
+        self.click()
+        self.assertEqual(self.c.gripper_cycle, 2)
+        for _ in range(1510):
+            self.advance(b=1)
+        self.assertEqual(self.c.open_req, 1)
+        self.assertEqual(self.c.gripper_cycle, 2)
+        self.assertFalse(self.c.gripper_released)
+        self.advance(b=0)
+        self.click()
+        self.assertEqual(self.c.gripper_cycle, 3)
+        self.assertGreater(self.c.gripper_started, started)
+
+    def test_tap_released_before_packet_never_closes(self):
+        self.advance(b=0, bc=self.f["bc"]+1)
+        self.assertEqual(self.c.open_req, 1)
+        self.assertEqual(self.c.gripper_cycle, 0)
+
+    def test_thirty_seconds_includes_closing_and_pause_does_not_renew(self):
         self.click()
         start = self.c.gripper_started
-        for index in range(249):
+        for index in range(1499):
             self.advance(b=1, ac=index//20)
         self.assertEqual(self.c.open_req, 0)
         self.assertEqual(self.c.gripper_started, start)
@@ -147,7 +173,7 @@ class GripperProtectionTests(unittest.TestCase):
         self.click()
         for _ in range(5):
             self.advance()
-        self.click()  # Early opening; output has not reached open yet.
+        self.advance(b=0)  # Release opens before output has reached open.
         self.click(2)
         self.assertEqual(self.c.gripper_cycle, 1)
         for _ in range(12):
@@ -580,7 +606,7 @@ class ExecutorApiTests(unittest.TestCase):
     def test_stop_release_event_is_saved_before_record_is_closed(self):
         self.enable()
         record = self.client.post("/api/recordings/start", json={"name": "release"}).json()
-        self.inject(bc=1)
+        self.inject(bc=1, b=1)
         self.inject()
         self.client.post("/api/control/stop")
         detail = self.client.get('/api/recordings/' + record['id']).json()

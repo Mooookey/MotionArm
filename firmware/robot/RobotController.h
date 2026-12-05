@@ -7,7 +7,7 @@
 
 // No Arduino or PWM dependency. All positions are software targets, not feedback.
 namespace robot {
-constexpr uint32_t gripLimitMs = 5000;
+constexpr uint32_t gripLimitMs = 30000;
 enum class GripState { OpenReady, Closing, Closed, Opening };
 struct Event { uint32_t seq, timeMs; const char *code; };
 class Controller {
@@ -145,7 +145,8 @@ class Controller {
     if (!enabled || restart || lost || !valid(now)) return true;
     trackWrist(old.q, now);
     if (db > 1) { requestOpen("BUTTON_EVENTS_COALESCED", now); event("BUTTON_EVENTS_COALESCED", now); }
-    else if (db == 1) clickGrip(now);
+    else if (!(input.flags & motionarm::buttonB)) requestOpen("B_RELEASE", now);
+    else if (db == 1 && !(old.flags & motionarm::buttonB)) closeGrip(now);
     if ((da & 1) && !initializing) {
       if (armed) { freeze(); reason = "A_PAUSED"; event("PAUSE", now); }
       else { armed = true; reason = "FOLLOWING"; event("RUN", now); }
@@ -264,8 +265,7 @@ class Controller {
     if((gripState==GripState::Closing||gripState==GripState::Closed)&&uint32_t(now-gripStarted)>=gripLimitMs)
       requestOpen("GRIPPER_TIMEOUT",now);
   }
-  void clickGrip(uint32_t now) {
-    if(gripState==GripState::Closing||gripState==GripState::Closed){requestOpen("B_OPEN",now);event("GRIPPER_OPEN",now);return;}
+  void closeGrip(uint32_t now) {
     if(gripState!=GripState::OpenReady||!gripReady_){event("GRIPPER_CLOSE_BLOCKED",now);return;}
     openReq=0;gripStarted=now;++gripCycle;haveGripCycle_=true;
     gripState=GripState::Closing;gripReady_=false;gripReason=nullptr;event("GRIPPER_CLOSE",now);

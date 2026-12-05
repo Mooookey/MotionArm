@@ -74,7 +74,7 @@
       "max_acceleration_deg_s2": null,
       "open_us": null,
       "close_us": null,
-      "max_closed_hold_ms": 5000,
+      "max_closed_hold_ms": 30000,
       "startup_deg": null
     }
   ],

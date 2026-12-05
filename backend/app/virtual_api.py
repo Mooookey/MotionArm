@@ -656,12 +656,12 @@ class VirtualRuntime:
         result = {**self.config_snapshot(), "input": "imu_usb", "executor": "virtual",
                 "controller_version": self.executor_mapping_version, "mapping": "COORDINATED_RELATIVE_ANGLE",
                 "limit_policy": LIMIT_POLICY,
-                "button_semantics": "ac_toggle_follow_bc_toggle_gripper_v1", "pitch_weights": [1., 1.],
+                "button_semantics": "ac_toggle_follow_b_hold_gripper_v2", "pitch_weights": [1., 1.],
                 "attitude_representation": ATTITUDE_REPRESENTATION,
                 "reference_quaternion": deepcopy(self.controller.reference_quaternion),
                 "gyro_range_dps": self.controller.frame["gr"] if self.controller.frame else None,
                 "angle_convention": CONVENTION, "schema_version": 5,
-                "gripper_policy": "close_cycle_5000ms_including_motion_v1",
+                "gripper_policy": "b_hold_close_cycle_30000ms_including_motion_v2",
                 "label": "虚拟关节目标／估算预览", "measured": None}
         if self.physical:
             result.update(input="esp_now", executor=self.executor_kind,
@@ -677,6 +677,12 @@ class VirtualRuntime:
                                           "robot_device_ms": self.robot_clock_raw},
                           reference_quaternion=self.robot_parts["control"]["reference_quaternion"],
                           label="实体执行端已提交软件目标／无位置反馈" if self.powered else "实体执行端软件目标／PWM锁定／无位置反馈")
+        if self.physical:
+            new_buttons = self.robot_hello.get("fw_version") in ("3.1.0-powered-trial", "2.1.0-no-power")
+            result["button_semantics"] = "ac_toggle_follow_b_hold_gripper_v2" if new_buttons else "ac_toggle_follow_bc_toggle_gripper_v1"
+            limit = self.robot_parts["gripper"]["limit_ms"]
+            result["gripper_policy"] = f"close_cycle_{limit}ms_including_motion_v1"
+
         return result
 
     def enable_blockers(self):

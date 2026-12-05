@@ -162,7 +162,7 @@
     "historical_demo_max_hold_ms": 3000,
     "historical_demo_watchdog_trigger_ms": 2950,
     "historical_manual_radio_hold_ms": 700,
-    "current_software_close_deadline_ms": 5000,
+    "current_software_close_deadline_ms": 30000,
     "current_policy_is_thermal_certification": false
   },
   "timings_ms": {

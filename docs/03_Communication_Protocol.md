@@ -1,3 +1,5 @@
+> 2026-12-01 操作更新：B 改为按住夹紧、松开打开；A 仍点击开始/暂停。闭合周期最多 30000ms（含推进），超时或 STOP/失效/断链请求打开；持续按住不续期、不自动重夹，打开到位且松开后重新按下才开始新周期。仅请求开爪，不关闭承重轴 PWM。实体需重新烧录 robot 3.1.0-powered-trial（无动力为 2.1.0）；wearable 无需为此更新。下方既有现场记录及历史录制保留原按键语义，不表示新版已经实物验收。
+
 # 当前通信协议：ESP-NOW v2 / robot USB v2、v3
 
 ESP-NOW v2同时用于无动力与 [小范围有动力空载](18_Powered_Empty_Trial.md)，无线字节和控制坐标不变。robot USB v2仅用于无动力，显式有动力构建使用下述v3。旧24字节协议、deadman、mode和速度控制设计见 [归档](archive/Communication_Protocol_Pre_V2.md)，当前两端拒绝旧协议。

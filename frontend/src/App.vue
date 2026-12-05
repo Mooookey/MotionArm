@@ -39,7 +39,7 @@ const hasTargets = computed(() => history.value || !!state.value?.joint_state.ou
 const displayRequested = computed(() => history.value ? requested.value : state.value?.joint_state.requested)
 const displayOutput = computed(() => history.value ? pose.value : state.value?.joint_state.output_target)
 const gripper = computed(() => state.value?.gripper)
-const gripperReasons: Record<string, string> = { TIME_LIMIT: '达到 5 秒期限', TIMEOUT: '达到 5 秒期限', CONTROL_DISABLED: '控制已禁用', INITIALIZE: '重新初始化', RESET: '软件复位', STOP: '软件停止', INPUT_INVALID: '输入无效', INPUT_STALE: '输入过期', LINK_LOST: '无线断线', MANAGER_TIMEOUT: '管理会话超时', OWNER_CHANGED: '控制权变化', RESTART: '设备重启' }
+const gripperReasons: Record<string, string> = { B_RELEASE: 'B 已松开', GRIPPER_TIMEOUT: '达到闭合期限', TIME_LIMIT: '达到闭合期限', TIMEOUT: '达到闭合期限', CONTROL_DISABLED: '控制已禁用', INITIALIZE: '重新初始化', RESET: '软件复位', STOP: '软件停止', INPUT_INVALID: '输入无效', INPUT_STALE: '输入过期', LINK_LOST: '无线断线', MANAGER_TIMEOUT: '管理会话超时', OWNER_CHANGED: '控制权变化', RESTART: '设备重启' }
 const ports = ref<Array<{ device: string; description: string }>>([])
 const port = ref(''), busy = ref(false), error = ref(''), message = ref('')
 let managementEpoch = 0
@@ -98,7 +98,7 @@ const reason = computed(() => {
   if (history.value) return '历史数据驱动三维预览，与实时腕端输入独立'
   if (state.value?.control.gate_status === 'ANGLE_AMBIGUOUS') return reasonLabels.ANGLE_AMBIGUOUS!
   const raw = state.value?.control.reason
-  return raw ? reasonLabels[raw] ?? raw : state.value?.control.armed ? '跟随中；短按 A 暂停，B 仅切换夹爪' : state.value?.control.enabled ? '已暂停，短按 A 继续；参考保持为本次启用时的手势' : '放稳并启用回初始，再短按 A 开始跟随'
+  return raw ? reasonLabels[raw] ?? raw : state.value?.control.armed ? '跟随中；短按 A 暂停，B 按住夹紧、松开打开' : state.value?.control.enabled ? '已暂停，短按 A 继续；参考保持为本次启用时的手势' : '放稳并启用回初始，再短按 A 开始跟随'
 })
 const diagnosticWarning = ref(false)
 watch(() => [state.value?.imu.norm_g, buttonsFresh.value] as const, ([norm, fresh]) => {
@@ -266,6 +266,7 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
         <div v-if="device.incompatible" class="notice danger" role="alert">{{ device.incompatible }} <b>本界面实时控制已锁定。</b></div>
         <div v-if="!device.fresh && !device.incompatible" class="notice warning" role="status">遥测服务{{ device.connection === 'connecting' ? '连接中' : '已断开或过期' }}，实时入口已锁定。请检查本机 FastAPI 服务。</div>
         <div v-if="device.model?.warning" class="notice warning" role="status">{{ device.model.warning }}</div>
+        <div v-if="robot && gripper?.limit_ms === 5000" class="notice warning" role="status">机械臂端仍为旧版 B 点击开合、5 秒保护。请在关闭舵机动力后更新 robot 固件，才能使用 B 按住夹紧、松开打开及 30 秒上限。</div>
         <div v-if="error" class="notice danger" role="alert">{{ error }}<button aria-label="关闭错误提示" @click="error = ''">×</button></div>
         <div v-if="message" class="notice success" role="status">{{ message }}<button aria-label="关闭提示" @click="message = ''">×</button></div>
 
@@ -339,7 +340,7 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
               <div class="target-table-head"><span>关节</span><span>请求</span><span>{{ powered ? '已提交软件目标' : '软件输出目标' }}</span></div>
               <p v-if="powered && !history" class="input-detail">{{ !state?.executor.connected ? '执行端遥测已断开或过期，当前输出目标不可确认。' : output?.stage === 'holding' ? '目标表示最后成功写入的软件目标；无实体位置实测。' : output?.stage === 'unknown' ? 'PCA 状态未知，当前输出目标不可确认。历史提交仅供诊断，不代表仍在输出。' : output?.committed ? 'PWM 当前已禁能，输出目标为空；历史提交仅供诊断。' : '尚无有效 PWM 目标提交；当前仅显示软件参考。' }}</p>
               <div v-for="(label, i) in axisLabels" :key="label" class="joint-row"><div class="joint-label"><span class="axis-dot" :class="'joint-' + i"></span><strong>{{ label }}</strong><small>{{ ['BASE / ψ', 'SHOULDER / α', 'ELBOW / β'][i] }}</small></div><div class="joint-numbers"><span>{{ fmt(displayRequested?.[axisKeys[i]!]) }}<small>°</small></span><b>{{ fmt(displayOutput?.[axisKeys[i]!]) }}<small>°</small></b></div><div class="joint-progress"><i :style="{ width: Math.max(0, Math.min(100, (pose[axisKeys[i]!] - activeLimits[i]![0]) / (activeLimits[i]![1] - activeLimits[i]![0]) * 100)) + '%' }"></i></div><div class="limit-label"><span>{{ activeLimits[i]![0] }}° — {{ activeLimits[i]![1] }}°</span><b v-if="!history && state?.joint_state.limits[i]">限位</b><span v-else>{{ robot ? '逻辑限位' : '仿真参数' }}</span></div></div>
-              <div class="gripper-protection" role="status"><div class="gripper-readout"><span>夹爪软件开度<small>请求 / 输出目标 · 无实测反馈</small></span><strong>{{ fmt(displayRequested == null ? null : displayRequested.gripper_open_ratio * 100, 0) }} / {{ fmt(displayOutput == null ? null : displayOutput.gripper_open_ratio * 100, 0) }}<em>%</em></strong></div><dl v-if="gripper && !history"><div><dt>保护状态</dt><dd>{{ gripper.state }} · 周期 {{ gripper.cycle_id }}</dd></div><div><dt>已用 / 剩余</dt><dd>{{ fmt(gripper.elapsed_ms / 1000, 2) }} / {{ fmt(gripper.remaining_ms == null ? null : gripper.remaining_ms / 1000, 2) }} s</dd></div><div><dt>自动打开原因</dt><dd>{{ gripper.auto_open_reason ? gripperReasons[gripper.auto_open_reason] ?? gripper.auto_open_reason : '—' }}</dd></div><div v-if="gripper.reclose_blocked"><dt>再次闭合</dt><dd>等待软件打开目标与新的 B 点击</dd></div></dl><p>每次有效闭合最多 5 秒，包含闭合推进；暂停跟随不暂停保护。</p></div>
+              <div class="gripper-protection" role="status"><div class="gripper-readout"><span>夹爪软件开度<small>请求 / 输出目标 · 无实测反馈</small></span><strong>{{ fmt(displayRequested == null ? null : displayRequested.gripper_open_ratio * 100, 0) }} / {{ fmt(displayOutput == null ? null : displayOutput.gripper_open_ratio * 100, 0) }}<em>%</em></strong></div><dl v-if="gripper && !history"><div><dt>保护状态</dt><dd>{{ gripper.state }} · 周期 {{ gripper.cycle_id }}</dd></div><div><dt>已用 / 剩余</dt><dd>{{ fmt(gripper.elapsed_ms / 1000, 2) }} / {{ fmt(gripper.remaining_ms == null ? null : gripper.remaining_ms / 1000, 2) }} s</dd></div><div><dt>自动打开原因</dt><dd>{{ gripper.auto_open_reason ? gripperReasons[gripper.auto_open_reason] ?? gripper.auto_open_reason : '—' }}</dd></div><div v-if="gripper.reclose_blocked"><dt>再次闭合</dt><dd>等待软件打开目标，松开 B 后再按住</dd></div></dl><p>按住 B 夹紧，松开 B 打开；每次闭合最多 30 秒（含推进），超时后需松开再按。暂停跟随不暂停保护。</p></div>
               <div class="control-state"><span>控制权</span><strong :class="{ cyan: state?.control.owner !== 'NONE' }">{{ owner }}</strong><small>{{ runLabel }}</small></div>
               <div class="neutral-guide" role="status">
                 <div class="gate-heading"><strong>{{ gateLabel }}</strong><span>A 短按切换</span></div>
@@ -350,7 +351,7 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
                 <ul class="gate-blockers"><li v-for="blocker in blockers.slice(0, 2)" :key="blocker">{{ blocker }}</li></ul>
               </div>
               <button class="button primary full-width prepare-button" :disabled="busy || !canInitialize" @click="initialize()">{{ powered ? '初始化参考并限速回初始' : '启用并回初始' }}<span>↗</span></button>
-              <p class="prepare-hint">{{ powered ? '常规初始化要求逐轴记录；直接观察入口仅省略该项，仍需准备、稳定输入及 PWM 保持。松开 A/B 放稳 0.5 秒，初始化后保持暂停，短按 A 开始。' : '松开 A/B 放稳 0.5 秒，启用回初始；短按 A 开始，B 控制夹爪。' }}</p>
+              <p class="prepare-hint">{{ powered ? '常规初始化要求逐轴记录；直接观察入口仅省略该项，仍需准备、稳定输入及 PWM 保持。松开 A/B 放稳 0.5 秒，初始化后保持暂停，短按 A 开始。' : '松开 A/B 放稳 0.5 秒，启用回初始；短按 A 开始，B 按住夹紧、松开打开。' }}</p>
               <div v-if="powered" class="direct-observation-group"><button class="button secondary full-width direct-observation-button" :disabled="busy || !canDirectObserve" @click="initialize(true)">直接初始化并观察</button>
               <p v-if="powered" class="prepare-hint">按本次选择省略剩余逐轴诊断，仅进行批准范围内空载跟随观察，不补写验收通过。此按钮只初始化；完成后仍暂停，A 点击才开始。</p><p v-if="state?.control.direct_observation" class="prepare-hint">本次直接观察：{{ state.control.direct_observation.note }} 未验收轴：{{ state.control.direct_observation.unaccepted_axes.map((axis) => acceptanceLabels[axis] ?? axis).join(' / ') || '无（以现有人工记录为准）' }}。</p></div>
               <button v-if="!robot" class="button secondary full-width reset-button" :disabled="busy || configLocked || preview || robot" @click="reset">复位至 45° 启动目标</button>

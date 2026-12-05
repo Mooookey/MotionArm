@@ -40,12 +40,12 @@ export function validFrame(value: unknown): value is Telemetry {
   const robot = noPower || powered
   const nullablePose = (p: unknown) => isPose(p) || robot && p === null
   const g = t.gripper
-  const gripperValid = g === null ? robot : !!g && typeof g.state === 'string' && g.limit_ms === 5000 &&
+  const gripperValid = g === null ? robot : !!g && typeof g.state === 'string' && [5000, 30000].includes(g.limit_ms) &&
     finite(g.requested_open_ratio) && g.requested_open_ratio >= 0 && g.requested_open_ratio <= 1 &&
     (powered && !currentOutputAvailable ? g.output_open_ratio === null : finite(g.output_open_ratio) && g.output_open_ratio >= 0 && g.output_open_ratio <= 1) &&
     (g.last_committed_open_ratio === undefined || g.last_committed_open_ratio === null || finite(g.last_committed_open_ratio) && g.last_committed_open_ratio >= 0 && g.last_committed_open_ratio <= 1) &&
     finite(g.elapsed_ms) && g.elapsed_ms >= 0 && nullableNumber(g.remaining_ms) &&
-    (g.remaining_ms === null || g.remaining_ms >= 0 && g.remaining_ms <= 5000) &&
+    (g.remaining_ms === null || g.remaining_ms >= 0 && g.remaining_ms <= g.limit_ms) &&
     counter(g.cycle_id) && g.cycle_id !== null && typeof g.reclose_blocked === 'boolean' &&
     (g.auto_open_reason === null || typeof g.auto_open_reason === 'string')
   return t.schema_version === 5 && t.source === 'wearable' && finite(t.server_time_ms) &&

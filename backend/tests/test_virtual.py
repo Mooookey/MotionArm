@@ -142,7 +142,7 @@ class VirtualControllerTests(unittest.TestCase):
         self.assertFalse(self.controller.armed)
         self.assertEqual(self.controller.gate_status()[0], "READY")
 
-    def test_raw_button_levels_do_not_change_follow_or_gripper(self):
+    def test_raw_pressed_levels_without_counter_cannot_start_follow_or_close(self):
         self.initialize()
         for _ in range(20):
             self.advance(a=1, b=1, q=wrist_quaternion(-30, -30))
@@ -169,7 +169,7 @@ class VirtualControllerTests(unittest.TestCase):
             self.assertLessEqual(abs(self.controller.q_out[index] - paused[index]), cap*.02 + 1e-9)
         self.assertEqual(self.controller.reference_quaternion, reference)
 
-    def test_b_toggles_while_paused_and_stop_or_fault_releases_gripper(self):
+    def test_b_holds_while_paused_and_stop_or_fault_releases_gripper(self):
         self.initialize()
         self.click_b()
         for _ in range(15):
@@ -256,7 +256,7 @@ class VirtualControllerTests(unittest.TestCase):
 
     def test_count_wrap_parity_reboot_and_reverse_counter(self):
         self.initialize(ac=2**32-1, bc=2**32-1)
-        self.advance(ac=0, bc=0)
+        self.advance(ac=0, bc=0, b=1)
         self.assertTrue(self.controller.armed)
         self.assertEqual(self.controller.open_req, 0)
         self.advance(ac=2, bc=2)

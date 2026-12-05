@@ -157,7 +157,7 @@ class VirtualApiTests(unittest.TestCase):
         paused = self.status()["joint_state"]["output_target"]
         for _ in range(5):
             self.inject(a=0, b=0)
-        self.assertEqual(self.status()["joint_state"]["output_target"], paused)
+        self.assertEqual(self.status()["joint_state"]["output_target"], {**paused, "gripper_open_ratio": 1.0})
         self.inject(ac=3)
         self.assertEqual(self.status()["control"]["mapping"], "COORDINATED_RELATIVE_ANGLE")
 

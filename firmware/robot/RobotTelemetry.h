@@ -64,7 +64,7 @@ struct TelemetryBatch {
       c.qReq[0], c.qReq[1], c.qReq[2], c.openReq, c.qOut[0], c.qOut[1], c.qOut[2], c.openOut,
       c.velocity[0], c.velocity[1], c.velocity[2], jsonBool(c.qOut[0] <= c.low[0] || c.qOut[0] >= c.high[0]),
       jsonBool(c.qOut[1] <= c.low[1] || c.qOut[1] >= c.high[1]), jsonBool(c.qOut[2] <= c.low[2] || c.qOut[2] >= c.high[2]));
-    append("gripper", "\"state\":\"%s\",\"limit_ms\":5000,\"elapsed_ms\":%lu,\"remaining_ms\":%lu,\"cycle_id\":%lu,"
+    append("gripper", "\"state\":\"%s\",\"limit_ms\":30000,\"elapsed_ms\":%lu,\"remaining_ms\":%lu,\"cycle_id\":%lu,"
       "\"auto_open_reason\":%s%s%s,\"reclose_blocked\":%s",
       c.gripStateName(), (unsigned long)c.gripElapsedMs(now), (unsigned long)c.gripRemainingMs(now),
       (unsigned long)c.gripCycle, c.gripReason ? "\"" : "", c.gripReason ? c.gripReason : "null", c.gripReason ? "\"" : "",

@@ -218,11 +218,11 @@ void dispatch(const cJSON *root, uint32_t now) {
       "{\"v\":%u,\"type\":\"hello_ack\",\"seq\":%lu,\"role\":\"robot\",\"protocol_version\":%u,"
 #if MOTIONARM_POWERED_TRIAL
       "\"boot_id\":\"%s\",\"session_id\":\"%s\",\"mac\":\"%s\",\"mode\":\"robot_powered\","
-      "\"output_locked\":%s,\"fw_version\":\"3.0.0-powered-trial\",\"calibration_id\":\"%s\",\"profile_hash\":\"%s\",\"baud\":230400}",
+      "\"output_locked\":%s,\"fw_version\":\"3.1.0-powered-trial\",\"calibration_id\":\"%s\",\"profile_hash\":\"%s\",\"baud\":230400}",
       kVersion,(unsigned long)seq,kVersion,bootId,sessionId,mac,boolean(output.locked()),kPoweredTrialProfile.hash,kPoweredTrialProfile.hash);
 #else
       "\"boot_id\":\"%s\",\"session_id\":\"%s\",\"mac\":\"%s\",\"mode\":\"robot_no_power\","
-      "\"output_locked\":true,\"fw_version\":\"2.0.0-no-power\",\"calibration_id\":null}",
+      "\"output_locked\":true,\"fw_version\":\"2.1.0-no-power\",\"calibration_id\":null}",
       kVersion,(unsigned long)seq,kVersion,bootId,sessionId,mac);
 #endif
     if (n > 0 && n <= int(kLineLimit)) queueResponse(line, size_t(n));

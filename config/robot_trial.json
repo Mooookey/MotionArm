@@ -26,5 +26,5 @@
   "gripper_rate_s": 1,
   "gripper_open_us": 1130,
   "gripper_close_us": 1630,
-  "gripper_limit_ms": 5000
+  "gripper_limit_ms": 30000
 }

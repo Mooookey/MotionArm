@@ -145,10 +145,10 @@ class VirtualController:
                 self.event("GRIPPER_AUTO_OPEN", reason)
 
     def _gripper_deadline(self, now):
-        if self.owner != "REPLAY" and self.gripper_state in ("CLOSING", "CLOSED") and self.gripper_started is not None and now - self.gripper_started >= 5. - 1e-9:
+        if self.owner != "REPLAY" and self.gripper_state in ("CLOSING", "CLOSED") and self.gripper_started is not None and now - self.gripper_started >= 30. - 1e-9:
             self.release_gripper("TIME_LIMIT")
 
-    def _gripper_clicks(self, count, frame, now):
+    def _gripper_button(self, count, frame, old, now):
         if self.owner != "REPLAY":
             self._gripper_deadline(now)
         # Lost events have unknown timing; never replay a stale close cycle.
@@ -156,18 +156,19 @@ class VirtualController:
             self.release_gripper("BUTTON_EVENTS_COALESCED")
             self.event("BUTTON_EVENTS_COALESCED", "夹爪点击合并，请求打开")
             return
-        for _ in range(count):
-            if self.gripper_state in ("CLOSING", "CLOSED"):
-                self.release_gripper()
-                self.event("GRIPPER", "夹爪打开")
-            elif self.gripper_state == "OPEN_READY" and self.gripper_released:
-                self.open_req = 0.
-                self.gripper_state = "CLOSING"
-                self.gripper_started = now
-                self.gripper_cycle += 1
-                self.gripper_reason = None
-                self.gripper_released = False
-                self.event("GRIPPER", "夹爪闭合；最多 5000ms")
+        # Release levels open even if a press/release happened between packets.
+        # Closing needs a fresh debounced press and counter; a held B cannot
+        # restart a timed-out cycle or a cycle interrupted by opening.
+        if not frame["b"]:
+            self.release_gripper("B_RELEASE")
+        elif count == 1 and not old["b"] and self.gripper_state == "OPEN_READY" and self.gripper_released:
+            self.open_req = 0.
+            self.gripper_state = "CLOSING"
+            self.gripper_started = now
+            self.gripper_cycle += 1
+            self.gripper_reason = None
+            self.gripper_released = False
+            self.event("GRIPPER", "按住 B 闭合；松开打开，最多 30000ms")
         if not count and not frame["b"] and self.gripper_state == "OPEN_READY":
             self.gripper_released = True
 
@@ -176,8 +177,8 @@ class VirtualController:
         elapsed = 0 if self.gripper_started is None else max(0, int(round((now - self.gripper_started) * 1000)))
         active = self.gripper_state in ("CLOSING", "CLOSED")
         return {"state": self.gripper_state, "requested_open_ratio": self.open_req,
-                "output_open_ratio": self.open_out, "limit_ms": 5000,
-                "elapsed_ms": min(5000, elapsed), "remaining_ms": max(0, 5000 - elapsed) if active else 0,
+                "output_open_ratio": self.open_out, "limit_ms": 30000,
+                "elapsed_ms": min(30000, elapsed), "remaining_ms": max(0, 30000 - elapsed) if active else 0,
                 "cycle_id": self.gripper_cycle, "auto_open_reason": self.gripper_reason,
                 "reclose_blocked": self.gripper_state != "OPEN_READY" or not self.gripper_released}
 
@@ -217,14 +218,14 @@ class VirtualController:
         if any(delta >= 2**31 for delta in deltas.values()):
             self.hold("按钮计数异常，请重新初始化", disable=True)
             return True
-        self._gripper_clicks(deltas["bc"], frame, now)
+        self._gripper_button(deltas["bc"], frame, old, now)
         if deltas["ac"] % 2:
             if self.armed:
-                self.hold("A 点击：跟随已暂停，B 仍可切换夹爪")
+                self.hold("A 点击：跟随已暂停，B 按住夹紧、松开打开")
                 self.event("PAUSE", "A 点击，暂停姿态跟随")
             else:
                 self.armed = True
-                self.reason = "协同角度跟随中；点击 A 暂停，点击 B 开合夹爪"
+                self.reason = "协同角度跟随中；点击 A 暂停，按住 B 夹紧、松开打开"
                 self.event("RUN", "A 点击，按初始化姿态参考继续跟随")
         if self.angle_ambiguous:
             self.reason = "大角度姿态有歧义，回到启用参考附近恢复"
@@ -308,8 +309,8 @@ class VirtualController:
         if self.angle_ambiguous:
             return "ANGLE_AMBIGUOUS", ["大角度姿态有歧义，回到启用参考附近恢复"]
         if self.armed:
-            return "ACTIVE", ["A 点击暂停；B 点击开合夹爪"]
-        return "READY", self.enable_blockers() or ["A 点击开始跟随；B 点击开合夹爪"]
+            return "ACTIVE", ["A 点击暂停；B 按住夹紧、松开打开"]
+        return "READY", self.enable_blockers() or ["A 点击开始跟随；B 按住夹紧、松开打开"]
 
     def enable(self):
         if self.owner == "REPLAY" or self.enabled:
@@ -328,7 +329,7 @@ class VirtualController:
         self.click_baseline = {key: self.frame[key] for key in ("ac", "bc")}
         self.enabled, self.armed, self.owner = True, False, "WEARABLE"
         self.last_tick = self.clock()
-        self.reason = "已回初始并记录手势参考；A 点击开始，B 点击开合夹爪"
+        self.reason = "已回初始并记录手势参考；A 点击开始，B 按住夹紧、松开打开"
         self.event("INITIALIZE", "已设置初始化手势参考，虚拟机械臂回到 0/45/45°")
         return reference
 

@@ -416,3 +416,15 @@ test('current config rejects removed mounting/sign/neutral fields at the live bo
     assert.equal(validModelConfig({ ...model, config: { ...model.config, [key]: 1 } }), false)
   }
 })
+
+
+test('gripper telemetry accepts legacy 5s and hold-to-close 30s without widening either timer', () => {
+  for (const limit of [5000, 30000]) {
+    const f = liveFrame(); f.gripper.limit_ms = limit; f.gripper.remaining_ms = limit;
+    assert.equal(validFrame(f), true);
+    f.gripper.remaining_ms = limit + 1;
+    assert.equal(validFrame(f), false);
+  }
+  const f = liveFrame(); f.gripper.limit_ms = 30001;
+  assert.equal(validFrame(f), false);
+});

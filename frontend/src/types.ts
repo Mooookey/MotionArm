@@ -124,7 +124,7 @@ export interface GripperState {
   requested_open_ratio: number
   output_open_ratio: number | null
   last_committed_open_ratio?: number | null
-  limit_ms: 5000
+  limit_ms: 5000 | 30000
   elapsed_ms: number
   remaining_ms: number | null
   cycle_id: number

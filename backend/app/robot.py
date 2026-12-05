@@ -166,9 +166,9 @@ class SnapshotAssembler:
                 or not all(finite_number(v) for v in t["velocity_deg_s"]) or not isinstance(t.get("limits"), list)
                 or len(t["limits"]) != 3 or not all(type(v) is bool for v in t["limits"])):
             raise ValueError("robot target diagnostics")
-        if g.get("state") not in ("OPEN_READY", "CLOSING", "CLOSED", "OPENING") or g.get("limit_ms") != 5000:
+        if g.get("state") not in ("OPEN_READY", "CLOSING", "CLOSED", "OPENING") or g.get("limit_ms") not in (5000, 30000):
             raise ValueError("robot gripper policy")
-        if not all(integer(g.get(k)) for k in ("elapsed_ms", "remaining_ms", "cycle_id")) or g["remaining_ms"] > 5000:
+        if not all(integer(g.get(k)) for k in ("elapsed_ms", "remaining_ms", "cycle_id")) or g["remaining_ms"] > g["limit_ms"]:
             raise ValueError("robot gripper timer")
         if type(g.get("reclose_blocked")) is not bool:
             raise ValueError("robot gripper gate")

@@ -48,7 +48,7 @@ class ProfileTests(unittest.TestCase):
             generator.generate(p)
 
     def test_software_deadline_not_legacy_policy(self):
-        for deadline in (700, 3000, 5001):
+        for deadline in (700, 3000, 5000, 30001):
             p = fixture()
             p["joints"][3]["max_closed_hold_ms"] = deadline
             with self.assertRaises(ValueError):
