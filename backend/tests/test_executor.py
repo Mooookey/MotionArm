@@ -604,6 +604,8 @@ class ExecutorApiTests(unittest.TestCase):
         self.assertIn('GRIPPER_AUTO_OPEN', [event['code'] for event in detail['events']])
 
     def test_stop_release_event_is_saved_before_record_is_closed(self):
+        self.runtime.controller.gripper_source = "B"
+        self.runtime.vision.source = "B"
         self.enable()
         record = self.client.post("/api/recordings/start", json={"name": "release"}).json()
         self.inject(bc=1, b=1)

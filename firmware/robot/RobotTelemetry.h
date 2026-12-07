@@ -65,19 +65,21 @@ struct TelemetryBatch {
       c.velocity[0], c.velocity[1], c.velocity[2], jsonBool(c.qOut[0] <= c.low[0] || c.qOut[0] >= c.high[0]),
       jsonBool(c.qOut[1] <= c.low[1] || c.qOut[1] >= c.high[1]), jsonBool(c.qOut[2] <= c.low[2] || c.qOut[2] >= c.high[2]));
     append("gripper", "\"state\":\"%s\",\"limit_ms\":30000,\"elapsed_ms\":%lu,\"remaining_ms\":%lu,\"cycle_id\":%lu,"
-      "\"auto_open_reason\":%s%s%s,\"reclose_blocked\":%s",
+      "\"auto_open_reason\":%s%s%s,\"reclose_blocked\":%s,\"source\":\"%s\","
+      "\"cv\":[%lu,%s,%s,%lu,\"%s\"],\"cv_v\":1",
       c.gripStateName(), (unsigned long)c.gripElapsedMs(now), (unsigned long)c.gripRemainingMs(now),
       (unsigned long)c.gripCycle, c.gripReason ? "\"" : "", c.gripReason ? c.gripReason : "null", c.gripReason ? "\"" : "",
-      jsonBool(!c.gripCanClose()));
-    char serialDiagnostics[40]{};
-    if(output)snprintf(serialDiagnostics,sizeof(serialDiagnostics),",\"serial_errors\":%lu",(unsigned long)serialErrors);
+      jsonBool(c.cvSource?!c.cvReady:!c.gripCanClose()),c.gripperSource(),(unsigned long)c.cvGeneration,
+      jsonBool(c.cvEnabled),jsonBool(c.cvReady),(unsigned long)c.cvStateId,c.cvReason);
+    char serialDiagnostics[110]{};
+    if(output)snprintf(serialDiagnostics,sizeof(serialDiagnostics),",\"serial_errors\":%lu,\"drop_uart\":%lu,\"ev_drop\":%lu",(unsigned long)serialErrors,(unsigned long)droppedTelemetry,(unsigned long)c.eventDrops);
     append("health", "\"mode\":\"%s\",\"output_locked\":%s,\"mac\":\"%s\","
       "\"pca_readable\":%s,\"manager_active\":%s,\"wireless\":{\"received\":%lu,\"rejected\":%lu,\"duplicates\":%lu,"
-      "\"out_of_order\":%lu,\"drop\":%lu,\"restarts\":%lu,\"status\":\"%s\"},\"drop_uart\":%lu,\"ev_drop\":%lu%s",
+      "\"out_of_order\":%lu,\"drop\":%lu,\"restarts\":%lu,\"status\":\"%s\"}%s",
       output?"robot_powered":"robot_no_power", jsonBool(!output || output->locked()),
       mac, jsonBool(pca), jsonBool(manager), (unsigned long)received, (unsigned long)rejected, (unsigned long)c.duplicates,
       (unsigned long)c.outOfOrder, (unsigned long)c.dropped, (unsigned long)c.restarts,
-      c.valid(now) ? "valid" : "stale", (unsigned long)droppedTelemetry, (unsigned long)c.eventDrops,serialDiagnostics);
+      c.valid(now) ? "valid" : "stale",serialDiagnostics);
     if(output) {
       char pwm[48],written[16];
       if(output->committed)snprintf(pwm,sizeof(pwm),"[%u,%u,%u,%u]",output->ticks[0],output->ticks[1],output->ticks[2],output->ticks[3]);

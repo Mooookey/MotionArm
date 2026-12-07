@@ -209,6 +209,7 @@ void dispatch(const cJSON *root, uint32_t now) {
   if (!strcmp(kind, "hello") && equal(root, "role", "pc")) {
     managementResponses.clear(); // A new session invalidates unsent old replies.
     stop("MANAGER_SESSION_CHANGED", now);
+    controller.cvGeneration=0; // A new USB session owns a fresh generation namespace.
     newId(sessionId, 's'); haveSession = true; lastCommand = seq; lastInitRequest[0] = 0;
 #if MOTIONARM_POWERED_TRIAL
     memset(requests,0,sizeof(requests));requestIndex=0;
@@ -218,11 +219,11 @@ void dispatch(const cJSON *root, uint32_t now) {
       "{\"v\":%u,\"type\":\"hello_ack\",\"seq\":%lu,\"role\":\"robot\",\"protocol_version\":%u,"
 #if MOTIONARM_POWERED_TRIAL
       "\"boot_id\":\"%s\",\"session_id\":\"%s\",\"mac\":\"%s\",\"mode\":\"robot_powered\","
-      "\"output_locked\":%s,\"fw_version\":\"3.1.0-powered-trial\",\"calibration_id\":\"%s\",\"profile_hash\":\"%s\",\"baud\":230400}",
+      "\"output_locked\":%s,\"fw_version\":\"3.2.0-powered-trial\",\"calibration_id\":\"%s\",\"profile_hash\":\"%s\",\"capabilities\":[\"cv_gripper_v1\"],\"baud\":230400}",
       kVersion,(unsigned long)seq,kVersion,bootId,sessionId,mac,boolean(output.locked()),kPoweredTrialProfile.hash,kPoweredTrialProfile.hash);
 #else
       "\"boot_id\":\"%s\",\"session_id\":\"%s\",\"mac\":\"%s\",\"mode\":\"robot_no_power\","
-      "\"output_locked\":true,\"fw_version\":\"2.1.0-no-power\",\"calibration_id\":null}",
+      "\"output_locked\":true,\"fw_version\":\"2.2.0-no-power\",\"calibration_id\":null,\"capabilities\":[\"cv_gripper_v1\"]}",
       kVersion,(unsigned long)seq,kVersion,bootId,sessionId,mac);
 #endif
     if (n > 0 && n <= int(kLineLimit)) queueResponse(line, size_t(n));
@@ -231,7 +232,7 @@ void dispatch(const cJSON *root, uint32_t now) {
   if (!haveSession || !equal(root, "session_id", sessionId) || !motionarm::newer(seq, lastCommand)) {
     ack(seq, "command", "STALE_SESSION_OR_SEQUENCE"); return;
   }
-  if(managementResponses.full() && strcmp(kind,"stop") && strcmp(kind,"heartbeat")) {
+  if(managementResponses.full() && strcmp(kind,"stop") && strcmp(kind,"heartbeat") && strcmp(kind,"cv_state")) {
     ++serialErrors;return; // Never execute an action that cannot retain its reply.
   }
   lastCommand = seq;
@@ -249,6 +250,40 @@ void dispatch(const cJSON *root, uint32_t now) {
       stop("MANAGER_TIMEOUT", now); ack(seq, kind, "INITIALIZATION_REQUIRED"); return;
     }
     managerAt = now; return; // Periodic heartbeats are not queued RPCs; status confirms the lease.
+  }
+  if(!strcmp(kind,"cv_state")) {
+    uint32_t generation,sample,state,age;unsigned gesture=3;
+    if(equal(root,"gesture","none"))gesture=0;
+    else if(equal(root,"gesture","open"))gesture=1;
+    else if(equal(root,"gesture","closed"))gesture=2;
+    if(!managerActive||uint32_t(now-managerAt)>=kManagerTimeoutMs||
+        !integer(root,"generation",generation)||!integer(root,"sample_seq",sample)||
+        !integer(root,"state_id",state)||!integer(root,"age_ms",age)||
+        !controller.receiveCv(generation,sample,state,gesture,age,now))++serialErrors;
+    return; // Latest-only stream: no ACK and no management request-cache entry.
+  }
+  if(!strcmp(kind,"gripper_source")||!strcmp(kind,"cv_enable")||!strcmp(kind,"cv_disable")) {
+#if MOTIONARM_POWERED_TRIAL
+    uint32_t hash=0;if(boundRequest(root,seq,kind,hash)!=0)return;
+#endif
+    const char *error=nullptr;uint32_t generation=0;
+    if(!strcmp(kind,"gripper_source")) {
+      if(!equal(root,"source","CV")&&!equal(root,"source","B"))error="INVALID_GRIPPER_SOURCE";
+      else if(!controller.selectGripperSource(equal(root,"source","CV"),now))error="STOP_AND_OPEN_FIRST";
+    } else if(!integer(root,"generation",generation))error="CV_GENERATION_REQUIRED";
+    else if(!strcmp(kind,"cv_disable")) {
+      if(generation!=controller.cvGeneration)error="STALE_CV_GENERATION";
+      else controller.revokeCv("DISABLED",now);
+    } else if(!managerActive||uint32_t(now-managerAt)>=kManagerTimeoutMs||!pcaReady||!wirelessReady
+#if MOTIONARM_POWERED_TRIAL
+        ||!output.enabled()||!output.prepared
+#endif
+        )error="INITIALIZATION_REQUIRED";
+    else if(!controller.enableCv(generation,now))error="CV_ENABLE_REJECTED";
+#if MOTIONARM_POWERED_TRIAL
+    rememberRequest(root,hash,error);
+#endif
+    ack(seq,kind,error);return;
   }
 #if MOTIONARM_POWERED_TRIAL
   if(!strcmp(kind,"prepare") || !strcmp(kind,"enable_output") || !strcmp(kind,"test_joint") ||
@@ -368,6 +403,7 @@ void setup() {
 #if MOTIONARM_POWERED_TRIAL
   controller.configureTrial(kPoweredTrialProfile);
 #endif
+  controller.selectGripperSource(true,millis());
   Wire.begin(21, 22, 100000); Wire.setTimeOut(4);
   pcaReady = initializeLockedPca() && lockedPcaReadable();
   if (!pcaReady) controller.setFault("PCA_NOT_READY", millis());

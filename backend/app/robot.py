@@ -46,6 +46,11 @@ def decode(raw, version=2):
         raise ValueError("robot frame type")
     if not isinstance(item.get("boot_id"), str) or not 1 <= len(item["boot_id"]) <= 64:
         raise ValueError("robot boot identity")
+    if item["type"] == "gripper" and item.get("cv_v") == 1:
+        cv = item.get("cv")
+        if not isinstance(cv, list) or len(cv) != 5:
+            raise ValueError("robot CV wire diagnostics")
+        item["cv"] = dict(zip(("generation", "enabled", "ready", "state_id", "reason"), cv))
     return item
 
 
@@ -174,6 +179,13 @@ class SnapshotAssembler:
             raise ValueError("robot gripper gate")
         if g.get("auto_open_reason") is not None and not isinstance(g["auto_open_reason"], str):
             raise ValueError("robot gripper reason")
+        if "source" in g:
+            cv = g.get("cv", {})
+            if (g["source"] not in ("CV", "B") or not isinstance(cv, dict)
+                    or any(not integer(cv.get(k)) for k in ("generation", "state_id"))
+                    or any(type(cv.get(k)) is not bool for k in ("enabled", "ready"))
+                    or not isinstance(cv.get("reason"), str)):
+                raise ValueError("robot CV diagnostics")
         # An uninitialized/no-input robot may have no wearable boot yet. Its
         # diagnostic placeholder is never treated as valid control input.
         imu = parts["imu"]
@@ -199,6 +211,8 @@ class RobotLink:
         self.stops = Queue(maxsize=1)
         self.thread = None
         self.heartbeat_until = 0.
+        self._cv_lock = threading.Lock()
+        self._cv_latest = None
 
     def start(self):
         loop = asyncio.get_running_loop()
@@ -211,11 +225,26 @@ class RobotLink:
     def renew(self, seconds=.75):
         self.heartbeat_until = time.monotonic() + seconds
 
+    def update_cv(self, payload):
+        """Replace the unsent vision sample. Never queue historical results."""
+        keys = {"generation", "sample_seq", "state_id", "gesture", "age_ms"}
+        if set(payload) != keys or payload["gesture"] not in ("none", "open", "closed"):
+            raise ValueError("invalid CV state")
+        if any(not integer(payload[k]) for k in keys - {"gesture"}) or payload["age_ms"] > 250:
+            raise ValueError("invalid CV timing")
+        with self._cv_lock:
+            self._cv_latest = (dict(payload), time.monotonic())
+
+    def clear_cv(self):
+        with self._cv_lock:
+            self._cv_latest = None
+
     def disarm(self):
         self.heartbeat_until = 0.
+        self.clear_cv()
 
     async def request(self, kind, **payload):
-        if kind not in (("init", "stop", "prepare", "enable_output", "test_joint", "disable_output") if self.version == 3 else ("init", "stop")):
+        if kind not in (("init", "stop", "prepare", "enable_output", "test_joint", "disable_output", "gripper_source", "cv_enable", "cv_disable") if self.version == 3 else ("init", "stop", "gripper_source", "cv_enable", "cv_disable")):
             raise ValueError("USB motion targets are unavailable")
         future = Future()
         try:
@@ -270,7 +299,7 @@ class RobotLink:
         pending = bytearray()
         overflow = False
         inflight = None
-        next_hello = next_heartbeat = 0.
+        next_hello = next_heartbeat = next_cv = 0.
         deadline = time.monotonic() + 3
         assembler = SnapshotAssembler(mode=self.mode)
         def send(kind, **payload):
@@ -320,6 +349,15 @@ class RobotLink:
                     self.resolve(inflight[2], error="robot ACK timeout; outcome unknown")
                     self.disarm()
                     inflight = None
+                if session and now < self.heartbeat_until and now >= next_cv and inflight is None:
+                    with self._cv_lock:
+                        latest, self._cv_latest = self._cv_latest, None
+                    if latest:
+                        payload, captured = latest
+                        age = payload["age_ms"] + int((now - captured) * 1000)
+                        if age <= 250:
+                            send("cv_state", session_id=session, **{**payload, "age_ms": age})
+                            next_cv = now + .1
                 chunk = port.read(max(1, min(port.in_waiting, 512)))
                 for byte in chunk:
                     if not overflow:

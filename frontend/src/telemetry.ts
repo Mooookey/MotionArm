@@ -1,4 +1,4 @@
-import type { ModelConfig, Pose, Telemetry } from './types'
+import type { ModelConfig, Pose, Telemetry, VisionState } from './types'
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const nullableNumber = (value: unknown) => value === null || finite(value)
@@ -12,6 +12,29 @@ const poseKeys = ['base_yaw_deg', 'shoulder_down_deg', 'elbow_down_deg', 'grippe
 export function isPose(value: unknown): value is Pose {
   return typeof value === 'object' && value !== null && poseKeys.every((key) => finite((value as Pose)[key])) &&
     (value as Pose).gripper_open_ratio >= 0 && (value as Pose).gripper_open_ratio <= 1
+}
+
+/** Optional additive diagnostics keep older V5 recordings and services readable. */
+export function validVision(value: unknown): value is VisionState {
+  if (typeof value !== 'object' || !value) return false
+  const v = value as VisionState
+  const probabilities = (p: unknown) => p === null || typeof p === 'object' && !!p &&
+    ['open', 'closed'].every((key) => {
+      const n = (p as Record<string, unknown>)[key]
+      return finite(n) && n >= 0 && n <= 1
+    }) && Math.abs((p as Record<string, number>).open! + (p as Record<string, number>).closed! - 1) < 0.001
+  const gesture = (g: unknown) => g === null || g === 'open' || g === 'closed'
+  const p = v.parameters
+  return ['CV', 'B'].includes(v.source) &&
+    ['DISABLED', 'WAITING_OPEN', 'CONFIRMING', 'CONFIRMED', 'DISCONNECTED', 'TIMEOUT', 'UNSUPPORTED'].includes(v.status) &&
+    ['enabled', 'supported', 'fresh', 'ready'].every((key) => typeof (v as unknown as Record<string, unknown>)[key] === 'boolean') &&
+    (v.reason === null || typeof v.reason === 'string') && (v.model_id === null || typeof v.model_id === 'string') &&
+    probabilities(v.raw) && probabilities(v.smoothed) && gesture(v.candidate) && gesture(v.confirmed) &&
+    finite(v.progress) && v.progress >= 0 && v.progress <= 1 && counter(v.sample_seq) &&
+    v.state_id !== null && counter(v.state_id) && v.generation !== null && counter(v.generation) &&
+    !!p && finite(p.tau_ms) && p.tau_ms > 0 && finite(p.threshold) && p.threshold > 0.5 && p.threshold <= 1 &&
+    finite(p.confirm_ms) && p.confirm_ms > 0 && Number.isInteger(p.min_samples) && p.min_samples >= 2 &&
+    finite(p.max_gap_ms) && p.max_gap_ms > 0 && finite(p.fresh_ms) && p.fresh_ms > 0
 }
 
 /** Live telemetry only accepts the current contract; history has its own boundary. */
@@ -49,7 +72,7 @@ export function validFrame(value: unknown): value is Telemetry {
     counter(g.cycle_id) && g.cycle_id !== null && typeof g.reclose_blocked === 'boolean' &&
     (g.auto_open_reason === null || typeof g.auto_open_reason === 'string')
   return t.schema_version === 5 && t.source === 'wearable' && finite(t.server_time_ms) &&
-    (virtual || robot) && outputValid && typeof t.input.status === 'string' &&
+    (virtual || robot) && (t.vision === undefined || validVision(t.vision)) && outputValid && typeof t.input.status === 'string' &&
     optionalAge(t.input.transport_age_ms) && optionalAge(t.executor.age_ms) &&
     (t.input.wireless_fresh === undefined || typeof t.input.wireless_fresh === 'boolean') &&
     t.input.attitude_representation === 'quaternion_sensor_to_world_v3' &&

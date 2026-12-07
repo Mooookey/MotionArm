@@ -21,6 +21,47 @@ class Controller {
   uint32_t gripCycle = 0, gripStarted = 0, eventSeq = 0, dropped = 0, duplicates = 0, restarts = 0;
   uint32_t eventDrops = 0, outOfOrder = 0;
   bool trial = false, initializing = false, diagnosticActive = false;
+  // Host controller defaults to B for legacy fixtures; robot setup selects CV.
+  bool cvSource=false, cvEnabled=false, cvReady=false;
+  uint32_t cvGeneration=0, cvStateId=0;
+  const char *cvReason="DISABLED";
+  const char *gripperSource() const { return cvSource ? "CV" : "B"; }
+  bool selectGripperSource(bool cv,uint32_t now) {
+    if(enabled||armed||diagnosticActive||openReq<1||openOut<1)return false;
+    revokeCv("SOURCE_CHANGED",now);cvSource=cv;gripReady_=false;return true;
+  }
+  void revokeCv(const char *why,uint32_t now) {
+    cvEnabled=cvReady=cvOpenConfirmed_=false;cvReason=why;
+    if(cvSource)requestOpen(why,now);
+  }
+  bool enableCv(uint32_t generation,uint32_t now) {
+    if(!cvSource||!enabled||initializing||diagnosticActive||fault||!valid(now)||
+        openReq<1||openOut<1||!generation||!motionarm::newer(generation,cvGeneration))return false;
+    cvGeneration=generation;cvStateId=0;cvSample_=0;cvHaveSample_=false;
+    cvEnabled=true;cvReady=cvOpenConfirmed_=false;cvAt_=now;cvGesture_=0;cvReason="WAIT_OPEN";return true;
+  }
+  bool receiveCv(uint32_t generation,uint32_t sample,uint32_t state,unsigned gesture,uint32_t age,uint32_t now) {
+    serviceDeadline(now);
+    if(!cvSource||!cvEnabled||generation!=cvGeneration||!enabled||!valid(now)||fault||
+        gesture>2||age>250||(cvHaveSample_&&!motionarm::newer(sample,cvSample_)))return false;
+    if(state!=cvStateId && !motionarm::newer(state,cvStateId))return false;
+    if(state==cvStateId && gesture!=cvGesture_)return false;
+    const bool changed=state!=cvStateId;
+    cvHaveSample_=true;cvSample_=sample;cvAt_=now-age;
+    cvStateId=state;cvGesture_=gesture;
+    if(gesture==1) {
+      requestOpen("CV_OPEN",now);
+      if(changed)cvOpenConfirmed_=true;
+      if(cvOpenConfirmed_&&gripState==GripState::OpenReady&&openOut>=1) {
+        cvReady=true;gripReady_=true;cvReason="READY";
+      }
+    } else if(gesture==2&&changed) {
+      if(cvReady&&gripState==GripState::OpenReady&&openOut>=1) {
+        gripReady_=true;closeGrip(now);cvReady=cvOpenConfirmed_=false;cvReason="CLOSED";
+      } else cvReason="WAIT_OPEN";
+    }
+    return true;
+  }
   float low[3] = {-45,0,0}, high[3] = {45,60,60}, speeds[3] = {20,15,15};
   float acceleration = 60, gripRate = 5, deadzone=5;
   float startup[3]={0,45,45};
@@ -99,6 +140,7 @@ class Controller {
     const bool changed = enabled || armed || hasReference || std::strcmp(reason, why) != 0;
     freeze(); enabled = false; hasReference = false; ambiguous = false;initializing=diagnosticActive=false;
     reason = why;
+    revokeCv(why,now);
     if (changed) stableCount_ = 0;
     requestOpen(why, now);
     if (changed) event(why, now);
@@ -144,9 +186,11 @@ class Controller {
         !(input.flags & motionarm::buttonB) && db == 0) gripReady_ = true;
     if (!enabled || restart || lost || !valid(now)) return true;
     trackWrist(old.q, now);
+    if (!cvSource) {
     if (db > 1) { requestOpen("BUTTON_EVENTS_COALESCED", now); event("BUTTON_EVENTS_COALESCED", now); }
     else if (!(input.flags & motionarm::buttonB)) requestOpen("B_RELEASE", now);
     else if (db == 1 && !(old.flags & motionarm::buttonB)) closeGrip(now);
+    }
     if ((da & 1) && !initializing) {
       if (armed) { freeze(); reason = "A_PAUSED"; event("PAUSE", now); }
       else { armed = true; reason = "FOLLOWING"; event("RUN", now); }
@@ -210,6 +254,9 @@ class Controller {
   Event events_[eventCapacity]{};
   uint8_t stableCount_ = 0, eventRead_ = 0, eventCount_ = 0;
   uint32_t arrived_ = 0, lastTick_ = 0, baselineA_ = 0, baselineB_ = 0;
+  uint32_t cvSample_=0, cvAt_=0;
+  bool cvHaveSample_=false, cvOpenConfirmed_=false;
+  unsigned cvGesture_=0;
   uint32_t retiredBoots_[8]{};
   uint8_t retiredIndex_ = 0;
   bool quaternionValid_ = false, haveTick_ = false, gripReady_ = true, haveGripCycle_ = false;
@@ -262,8 +309,11 @@ class Controller {
     if(closing){gripReason=why;event("GRIPPER_AUTO_OPEN",now);}
   }
   void serviceDeadline(uint32_t now) {
+    if(cvEnabled&&uint32_t(now-cvAt_)>=1000)revokeCv("CV_STALE",now);
     if((gripState==GripState::Closing||gripState==GripState::Closed)&&uint32_t(now-gripStarted)>=gripLimitMs)
-      requestOpen("GRIPPER_TIMEOUT",now);
+    { requestOpen("GRIPPER_TIMEOUT",now);
+      cvReady=cvOpenConfirmed_=false;if(cvSource)cvReason="GRIPPER_TIMEOUT";
+    }
   }
   void closeGrip(uint32_t now) {
     if(gripState!=GripState::OpenReady||!gripReady_){event("GRIPPER_CLOSE_BLOCKED",now);return;}

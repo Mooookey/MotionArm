@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { request } from './api'
 import { isPose, useDevice } from './device'
 import ArmScene from './ArmScene.vue'
+import VisionControl from './VisionControl.vue'
+import VisionCamera from './VisionCamera.vue'
 import TelemetryChart from './TelemetryChart.vue'
 import { fallbackGeometry, poseAt, referencePose } from './geometry'
 import { nextAccelerationWarning } from './displayStability'
@@ -29,6 +31,10 @@ const acceptancePassed = ref(true)
 const pwmActive = computed(() => output.value?.pwm_enabled === true)
 const canReleaseOutput = computed(() => powered.value && device.fresh && !!state.value?.executor.connected && ['holding', 'unknown'].includes(output.value?.stage ?? ''))
 const poweredBound = () => poweredBinding(state.value, device.managementPayload())
+const visionManagementPayload = () => {
+  const manager = device.managementPayload()
+  return manager && powered.value ? { ...poweredBound(), ...manager } : manager
+}
 const canPrepare = computed(() => powered.value && device.fresh && !!state.value?.executor.connected && !state.value?.control.enabled && !state.value?.recording.active && !state.value?.replay.active && output.value?.stage !== 'unknown')
 const canEnableOutput = computed(() => canPrepare.value && output.value?.prepared && !pwmActive.value && supportsReady.value && alignedReady.value && powerReady.value)
 const canTest = computed(() => canPrepare.value && output.value?.prepared && pwmActive.value && !output.value.diagnostic_active)
@@ -89,7 +95,7 @@ const chartPoints = computed<Point[]>(() => preview.value ? historicalFrames.val
 }) : paused.value ? frozen.value : device.points)
 const chartLabel = computed(() => preview.value ? '历史记录' : paused.value ? '已暂停查看' : chartType.value === 'imu'
   ? device.realReady ? '实时腕端' : '无有效实时输入' : state.value?.replay.active ? '历史目标回放' : device.fresh ? '实时目标' : '历史接收值')
-const canStop = computed(() => device.fresh && (!!state.value?.control.enabled || !!state.value?.replay.active || !!state.value?.recording.active || pwmActive.value || !!output.value?.prepared))
+const canStop = computed(() => true)
 const canRecord = computed(() => device.realReady && state.value?.control.enabled && !state.value.replay.active && !preview.value)
 const configLocked = computed(() => robot.value || !device.fresh || !!state.value?.control.enabled || !!state.value?.replay.active || !!state.value?.recording.active)
 const owner = computed(() => ({ NONE: '无控制权', WEARABLE: '手腕控制', REPLAY: '历史回放' })[state.value?.control.owner ?? 'NONE'] ?? '未知')
@@ -98,7 +104,7 @@ const reason = computed(() => {
   if (history.value) return '历史数据驱动三维预览，与实时腕端输入独立'
   if (state.value?.control.gate_status === 'ANGLE_AMBIGUOUS') return reasonLabels.ANGLE_AMBIGUOUS!
   const raw = state.value?.control.reason
-  return raw ? reasonLabels[raw] ?? raw : state.value?.control.armed ? '跟随中；短按 A 暂停，B 按住夹紧、松开打开' : state.value?.control.enabled ? '已暂停，短按 A 继续；参考保持为本次启用时的手势' : '放稳并启用回初始，再短按 A 开始跟随'
+  return raw ? reasonLabels[raw] ?? raw : state.value?.control.armed ? `跟随中；短按 A 暂停，${state.value?.vision?.source === 'CV' ? '稳定手势控制夹爪' : 'B 按住夹紧、松开打开'}` : state.value?.control.enabled ? '已暂停，短按 A 继续；参考保持为本次启用时的手势' : '放稳并启用回初始，再短按 A 开始跟随'
 })
 const diagnosticWarning = ref(false)
 watch(() => [state.value?.imu.norm_g, buttonsFresh.value] as const, ([norm, fresh]) => {
@@ -195,7 +201,14 @@ function toggleChart() { if (!paused.value) frozen.value = [...device.points]; p
 function startRecording() {
   void act(async () => { const record = await request<Recording>('/api/recordings/start', { name: recordName.value.trim() || '腕端示教 ' + new Date().toLocaleTimeString('zh-CN') }); lastRecordingId.value = record.id; await loadRecords() }, '已接纳录制请求，请以实时录制状态及动作档案的最终结果为准。')
 }
-function stopRecording() { void act(async () => { await request('/api/recordings/stop', {}); await loadRecords() }, '录制已归档。') }
+const endingRecording = ref(false)
+async function stopRecording() {
+  if (endingRecording.value) return
+  endingRecording.value = true; error.value = ''
+  try { await request('/api/recordings/stop', {}); await loadRecords(); message.value = '录制已归档。' }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : '结束录制失败' }
+  finally { endingRecording.value = false }
+}
 function selectRecord(record: Recording) {
   void act(async () => {
     if (!canViewHistory(state.value)) throw new Error('查看历史前，请停止实体控制并断开执行端管理连接；若需释放 PWM 或断电，先托住并确认。')
@@ -305,7 +318,7 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
               <div v-if="inputStatus === 'calibrating'" class="calibration-progress"><progress :value="state?.imu.calibration_samples ?? 0" max="250"></progress><small>请静置并松开 A / B · {{ state?.imu.calibration_samples ?? 0 }} / 250</small></div>
               <p class="readout-status" :class="{ amber: !device.realReady && !!state?.input.frames }">{{ readoutLabel }}</p>
               <div class="orientation-readout" :class="{ historic: !device.realReady }"><div><span>ROLL <small>侧倾 / 底座</small></span><strong>{{ fmt(state?.imu.roll_deg) }}<em>°</em></strong><div class="angle-track"><i :style="{ left: Math.max(0, Math.min(100, 50 + (state?.imu.roll_deg ?? 0) / 60 * 100)) + '%' }"></i></div></div><div><span>PITCH <small>抬手 / 双臂</small></span><strong>{{ fmt(state?.imu.pitch_deg) }}<em>°</em></strong><div class="angle-track"><i :style="{ left: Math.max(0, Math.min(100, 50 + (state?.imu.pitch_deg ?? 0) / 60 * 100)) + '%' }"></i></div></div></div>
-              <div class="button-readouts"><div :class="{ pressed: buttonsFresh && state?.buttons.a }"><kbd>A</kbd><span>A · GPIO25 · 短按开始/暂停<small>{{ buttonsFresh ? state?.buttons.a ? '已按下' : '已释放' : '不可用' }}</small></span><i class="status-dot" :class="{ good: buttonsFresh && state?.buttons.a }"></i></div><div :class="{ pressed: buttonsFresh && state?.buttons.b }"><kbd>B</kbd><span>B · GPIO26 · 短按夹爪开合<small>{{ buttonsFresh ? state?.buttons.b ? '已按下' : '已释放' : '不可用' }}</small></span><i class="status-dot" :class="{ good: buttonsFresh && state?.buttons.b }"></i></div></div>
+              <div class="button-readouts"><div :class="{ pressed: buttonsFresh && state?.buttons.a }"><kbd>A</kbd><span>A · GPIO25 · 短按开始/暂停<small>{{ buttonsFresh ? state?.buttons.a ? '已按下' : '已释放' : '不可用' }}</small></span><i class="status-dot" :class="{ good: buttonsFresh && state?.buttons.a }"></i></div><div :class="{ pressed: buttonsFresh && state?.buttons.b }"><kbd>B</kbd><span>{{ state?.vision?.source === 'CV' ? 'B · GPIO26 · 备用（CV 模式忽略）' : 'B · GPIO26 · 按住夹紧／松开打开' }}<small>{{ buttonsFresh ? state?.buttons.b ? '已按下' : '已释放' : '不可用' }}</small></span><i class="status-dot" :class="{ good: buttonsFresh && state?.buttons.b }"></i></div></div>
               <div class="toggle-state" :class="{ running: device.fresh && state?.control.enabled && state?.control.armed }"><strong>{{ runLabel }}</strong><small>A 短按切换运行状态，松手不暂停。</small></div>
               <div class="mode-strip"><span>PITCH 同向协同</span><strong>大臂 + 小臂 · 1 : 1</strong></div>
               <div class="mapping-guide"><strong>{{ history ? '历史目标回放' : relativeMapping ? '大小臂协同跟随' : '等待协同跟随模式' }}<span>1 : 1</span></strong><p>{{ history ? '按录制关节目标回放；下方腕端诊断仍属于独立的当前输入。' : '固定手背安装：芯片正面向下，X→右，Y→肘，Z→下。' + rightTiltLabel(liveMapping.signs) + '，抬手双臂抬起。' }}</p></div>
@@ -327,6 +340,7 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
               <p class="inline-warning diagnostic-warning-slot" :class="{ active: diagnosticWarning }" :aria-hidden="!diagnosticWarning">加速度模长偏离 1g，连接正常不代表测量精度已验证。</p><p v-if="state?.input.detail" class="input-detail">{{ state.input.detail }}</p>
             </section>
 
+            <div class="model-column">
             <section class="panel model-panel">
               <ArmScene :key="JSON.stringify(geometry)" :pose="pose" :requested="requested" :executor-label="executorLabel" :target-available="hasTargets" :physical="robot" :powered="powered" :geometry="geometry" :muted="!history && !device.realReady" :history="history" :ghost="ghost" :axes="axes" :dimensions="dimensions" :reference="!state?.input.frames" />
               <div class="scene-options"><label><input v-model="ghost" type="checkbox">请求轮廓</label><label><input v-model="axes" type="checkbox">关节坐标</label><label><input v-model="dimensions" type="checkbox">尺寸参考</label><span>无实体关节位置反馈</span></div>
@@ -335,12 +349,16 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
               <div v-else-if="state?.replay.active" class="preview-timeline"><div><strong>历史回放 · 1×</strong><button class="text-button" :disabled="busy" @click="stop">停止回放</button></div><progress :value="state.replay.progress" max="1"></progress><span>{{ (state.replay.progress * 100).toFixed(0) }}%</span></div>
             </section>
 
+            <VisionCamera v-if="!history" />
+            </div>
+
             <section class="panel output-panel">
               <div class="panel-heading"><h2>关节目标</h2><span class="tiny-tag">{{ powered ? 'ROBOT / ' + (output?.stage ?? 'UNKNOWN').toUpperCase() : robot ? 'PWM LOCKED' : 'VIRTUAL' }}</span></div>
               <div class="target-table-head"><span>关节</span><span>请求</span><span>{{ powered ? '已提交软件目标' : '软件输出目标' }}</span></div>
               <p v-if="powered && !history" class="input-detail">{{ !state?.executor.connected ? '执行端遥测已断开或过期，当前输出目标不可确认。' : output?.stage === 'holding' ? '目标表示最后成功写入的软件目标；无实体位置实测。' : output?.stage === 'unknown' ? 'PCA 状态未知，当前输出目标不可确认。历史提交仅供诊断，不代表仍在输出。' : output?.committed ? 'PWM 当前已禁能，输出目标为空；历史提交仅供诊断。' : '尚无有效 PWM 目标提交；当前仅显示软件参考。' }}</p>
               <div v-for="(label, i) in axisLabels" :key="label" class="joint-row"><div class="joint-label"><span class="axis-dot" :class="'joint-' + i"></span><strong>{{ label }}</strong><small>{{ ['BASE / ψ', 'SHOULDER / α', 'ELBOW / β'][i] }}</small></div><div class="joint-numbers"><span>{{ fmt(displayRequested?.[axisKeys[i]!]) }}<small>°</small></span><b>{{ fmt(displayOutput?.[axisKeys[i]!]) }}<small>°</small></b></div><div class="joint-progress"><i :style="{ width: Math.max(0, Math.min(100, (pose[axisKeys[i]!] - activeLimits[i]![0]) / (activeLimits[i]![1] - activeLimits[i]![0]) * 100)) + '%' }"></i></div><div class="limit-label"><span>{{ activeLimits[i]![0] }}° — {{ activeLimits[i]![1] }}°</span><b v-if="!history && state?.joint_state.limits[i]">限位</b><span v-else>{{ robot ? '逻辑限位' : '仿真参数' }}</span></div></div>
-              <div class="gripper-protection" role="status"><div class="gripper-readout"><span>夹爪软件开度<small>请求 / 输出目标 · 无实测反馈</small></span><strong>{{ fmt(displayRequested == null ? null : displayRequested.gripper_open_ratio * 100, 0) }} / {{ fmt(displayOutput == null ? null : displayOutput.gripper_open_ratio * 100, 0) }}<em>%</em></strong></div><dl v-if="gripper && !history"><div><dt>保护状态</dt><dd>{{ gripper.state }} · 周期 {{ gripper.cycle_id }}</dd></div><div><dt>已用 / 剩余</dt><dd>{{ fmt(gripper.elapsed_ms / 1000, 2) }} / {{ fmt(gripper.remaining_ms == null ? null : gripper.remaining_ms / 1000, 2) }} s</dd></div><div><dt>自动打开原因</dt><dd>{{ gripper.auto_open_reason ? gripperReasons[gripper.auto_open_reason] ?? gripper.auto_open_reason : '—' }}</dd></div><div v-if="gripper.reclose_blocked"><dt>再次闭合</dt><dd>等待软件打开目标，松开 B 后再按住</dd></div></dl><p>按住 B 夹紧，松开 B 打开；每次闭合最多 30 秒（含推进），超时后需松开再按。暂停跟随不暂停保护。</p></div>
+              <div class="gripper-protection" role="status"><div class="gripper-readout"><span>夹爪软件开度<small>请求 / 输出目标 · 无实测反馈</small></span><strong>{{ fmt(displayRequested == null ? null : displayRequested.gripper_open_ratio * 100, 0) }} / {{ fmt(displayOutput == null ? null : displayOutput.gripper_open_ratio * 100, 0) }}<em>%</em></strong></div><dl v-if="gripper && !history"><div><dt>保护状态</dt><dd>{{ gripper.state }} · 周期 {{ gripper.cycle_id }}</dd></div><div><dt>已用 / 剩余</dt><dd>{{ fmt(gripper.elapsed_ms / 1000, 2) }} / {{ fmt(gripper.remaining_ms == null ? null : gripper.remaining_ms / 1000, 2) }} s</dd></div><div><dt>自动打开原因</dt><dd>{{ gripper.auto_open_reason ? gripperReasons[gripper.auto_open_reason] ?? gripper.auto_open_reason : '—' }}</dd></div><div v-if="gripper.reclose_blocked"><dt>再次闭合</dt><dd>{{ state?.vision?.source === 'CV' ? '等待稳定张手及软件开爪到位，再稳定握拳' : '等待软件打开目标，松开 B 后再按住' }}</dd></div></dl><p>{{ state?.vision?.source === 'CV' ? '稳定张手打开，稳定握拳闭合；每次闭合最多 30 秒，超时后须重新张手准备。' : '按住 B 夹紧，松开 B 打开；每次闭合最多 30 秒（含推进），超时后需松开再按。' }}暂停跟随不暂停保护。</p></div>
+              <VisionControl v-if="!history" :state="state" :fresh="device.fresh" :history="history" :busy="busy" :management-payload="visionManagementPayload" />
               <div class="control-state"><span>控制权</span><strong :class="{ cyan: state?.control.owner !== 'NONE' }">{{ owner }}</strong><small>{{ runLabel }}</small></div>
               <div class="neutral-guide" role="status">
                 <div class="gate-heading"><strong>{{ gateLabel }}</strong><span>A 短按切换</span></div>
@@ -351,7 +369,7 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
                 <ul class="gate-blockers"><li v-for="blocker in blockers.slice(0, 2)" :key="blocker">{{ blocker }}</li></ul>
               </div>
               <button class="button primary full-width prepare-button" :disabled="busy || !canInitialize" @click="initialize()">{{ powered ? '初始化参考并限速回初始' : '启用并回初始' }}<span>↗</span></button>
-              <p class="prepare-hint">{{ powered ? '常规初始化要求逐轴记录；直接观察入口仅省略该项，仍需准备、稳定输入及 PWM 保持。松开 A/B 放稳 0.5 秒，初始化后保持暂停，短按 A 开始。' : '松开 A/B 放稳 0.5 秒，启用回初始；短按 A 开始，B 按住夹紧、松开打开。' }}</p>
+              <p class="prepare-hint">{{ powered ? '常规初始化要求逐轴记录；直接观察入口仅省略该项，仍需准备、稳定输入及 PWM 保持。松开 A/B 放稳 0.5 秒，初始化后保持暂停，短按 A 开始。' : '松开 A/B 放稳 0.5 秒，启用回初始；短按 A 开始，夹爪按所选来源控制。' }}</p>
               <div v-if="powered" class="direct-observation-group"><button class="button secondary full-width direct-observation-button" :disabled="busy || !canDirectObserve" @click="initialize(true)">直接初始化并观察</button>
               <p v-if="powered" class="prepare-hint">按本次选择省略剩余逐轴诊断，仅进行批准范围内空载跟随观察，不补写验收通过。此按钮只初始化；完成后仍暂停，A 点击才开始。</p><p v-if="state?.control.direct_observation" class="prepare-hint">本次直接观察：{{ state.control.direct_observation.note }} 未验收轴：{{ state.control.direct_observation.unaccepted_axes.map((axis) => acceptanceLabels[axis] ?? axis).join(' / ') || '无（以现有人工记录为准）' }}。</p></div>
               <button v-if="!robot" class="button secondary full-width reset-button" :disabled="busy || configLocked || preview || robot" @click="reset">复位至 45° 启动目标</button>
@@ -366,7 +384,7 @@ onBeforeUnmount(() => { device.stop(); clearInterval(refreshTimer) })
             <section class="panel activity-panel"><div class="panel-heading"><h2>事件记录</h2><span class="tiny-tag">{{ state?.events.length ?? 0 }} EVENTS</span></div><ul class="event-list"><li v-for="(event, i) in (state?.events ?? []).slice(-5).reverse()" :key="event.time_ms + '-' + i"><time>{{ new Date(event.time_ms).toLocaleTimeString('zh-CN', { hour12: false }) }}</time><span>{{ event.message }}</span></li><li v-if="!state?.events.length" class="empty-events">连接腕端后，事件将在这里显示。</li></ul><div class="transport-stats"><span>接收 <b>{{ state?.input.frames ?? 0 }}</b></span><span>解析丢弃 <b>{{ state?.input.parse_errors ?? 0 }}</b></span><span>遥测 <b>{{ robot ? '5 Hz' : '25 Hz' }}</b></span></div></section>
           </div>
 
-          <section class="panel recording-panel"><div class="recording-overview"><span class="record-icon" :class="{ recording: state?.recording.active }">●</span><div><h2>{{ state?.recording.active ? '正在录制' : '示教录制' }}</h2><p>{{ state?.recording.active ? state.recording.frames + ' 帧 · 松开 A 继续记录保持状态' : '记录真实 IMU、按钮、软件目标和夹爪保护事件' }}</p></div></div><div class="recording-actions"><input v-model="recordName" aria-label="录制名称" placeholder="为这次动作命名" maxlength="120" :disabled="!!state?.recording.active || busy"><button v-if="!state?.recording.active" class="button secondary" :disabled="busy || !canRecord" @click="startRecording">● 开始录制</button><button v-else class="button record-stop" :disabled="busy || !device.fresh" @click="stopRecording">■ 结束并保存</button><RouterLink v-if="!library" to="/recordings" class="text-button">查看动作库 →</RouterLink></div></section>
+          <section class="panel recording-panel"><div class="recording-overview"><span class="record-icon" :class="{ recording: state?.recording.active }">●</span><div><h2>{{ state?.recording.active ? '正在录制' : '示教录制' }}</h2><p>{{ state?.recording.active ? state.recording.frames + ' 帧 · 松开 A 继续记录保持状态' : '记录真实 IMU、按钮、软件目标和夹爪保护事件' }}</p></div></div><div class="recording-actions"><input v-model="recordName" aria-label="录制名称" placeholder="为这次动作命名" maxlength="120" :disabled="!!state?.recording.active || busy"><button v-if="!state?.recording.active" class="button secondary" :disabled="busy || !canRecord" @click="startRecording">● 开始录制</button><button v-else class="button record-stop" :disabled="endingRecording" @click="stopRecording">■ 结束并保存</button><RouterLink v-if="!library" to="/recordings" class="text-button">查看动作库 →</RouterLink></div></section>
 
           <section v-if="library" class="panel library-panel"><div class="panel-heading"><div><h2>动作档案</h2><p>历史回放与实时控制互斥，允许在 IMU 离线时查看。</p></div><button class="button secondary" :disabled="busy" @click="act(loadRecords)">刷新列表</button></div><div v-if="!recordings.length" class="empty-library"><span>◷</span><strong>还没有动作记录</strong><p>连接腕端并启用虚拟控制后，即可录制第一段示教。</p></div><div v-else class="recording-list"><article v-for="record in recordings" :key="record.id" :class="{ selected: detail?.id === record.id }"><span class="recording-symbol">▥</span><div class="recording-name"><strong>{{ record.name }}</strong><small>{{ date(record.created_ms) }} · {{ (record.duration_ms / 1000).toFixed(1) }}s · {{ record.frame_count }} 帧 · {{ record.source }}</small><p v-if="record.note">{{ record.note }}</p></div><span class="record-status" :class="record.status">{{ statusName(record.status) }}</span><button class="button secondary" :disabled="busy || record.status === 'recording' || !device.fresh" @click="selectRecord(record)">查看</button><a class="text-button" :href="'/api/recordings/' + record.id + '/export?format=json'" download>JSON ↓</a><a class="text-button" :href="'/api/recordings/' + record.id + '/export?format=csv'" download>CSV ↓</a></article></div><div v-if="detail" class="selected-record"><div><strong>{{ detail.name }}</strong><p v-if="!historicalFrames.length" class="amber">旧数据的角度约定不明确，仅支持查看元数据和导出。</p><p v-else-if="detail.status !== 'completed'" class="amber">录制不完整，可逐帧查看；不允许连续自动回放。</p><p v-else>虚拟执行端 · 历史目标数据 · 1× 回放</p><p>记录映射 {{ historyMapping.version ?? '未记录' }} · {{ mappingSignsLabel(historyMapping.signs) }}</p></div><button class="button primary" :disabled="busy || !device.fresh || !historicalFrames.length || detail.status !== 'completed' || !!state?.replay.active || !!state?.recording.active || !!state?.control.enabled" @click="replayRecord">▶ 开始虚拟回放</button></div></section>
         </template>

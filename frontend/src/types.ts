@@ -97,6 +97,7 @@ export interface Telemetry {
   executor: { kind: 'virtual' | 'robot_no_power' | 'robot_powered'; label: string; mode: string; identity: string | null; output_locked: boolean; connected: boolean; port?: string | null; age_ms?: number | null; boot_id?: string | number | null; profile_hash?: string | null; protocol_version?: number; output?: PoweredOutput | null; acceptance?: AxisAcceptance[] }
   output?: PoweredOutput | null
   health?: { wireless?: { status: string; received: number; rejected: number; duplicates: number; out_of_order: number }; pca_readable?: boolean; [key: string]: unknown } | null
+  vision?: VisionState
   gripper: GripperState | null
   imu: ImuState
   buttons: ButtonState
@@ -154,3 +155,22 @@ export interface Point {
   requested: Pose | null; output: Pose | null
 }
 export interface Preflight { ok: boolean; violations: string[]; preflight_id: string | null }
+
+
+export type Gesture = 'open' | 'closed'
+export interface VisionParameters {
+  tau_ms: number; threshold: number; confirm_ms: number; min_samples: number
+  max_gap_ms: number; fresh_ms: number
+}
+export interface VisionState {
+  source: 'CV' | 'B'
+  enabled: boolean; supported: boolean; fresh: boolean; ready: boolean
+  status: 'DISABLED' | 'WAITING_OPEN' | 'CONFIRMING' | 'CONFIRMED' | 'DISCONNECTED' | 'TIMEOUT' | 'UNSUPPORTED'
+  reason: string | null
+  model_id: string | null
+  raw: Record<Gesture, number> | null
+  smoothed: Record<Gesture, number> | null
+  candidate: Gesture | null; confirmed: Gesture | null
+  progress: number; sample_seq: number | null; state_id: number; generation: number
+  parameters: VisionParameters
+}

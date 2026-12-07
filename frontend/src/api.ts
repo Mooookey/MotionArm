@@ -1,6 +1,6 @@
-export async function request<T>(path: string, payload?: Record<string, unknown>): Promise<T> {
+export async function request<T>(path: string, payload?: Record<string, unknown>, method?: 'POST' | 'PATCH'): Promise<T> {
   const response = await fetch(path, {
-    method: payload ? 'POST' : 'GET',
+    method: method ?? (payload ? 'POST' : 'GET'),
     signal: AbortSignal.timeout(5000),
     ...(payload
       ? {

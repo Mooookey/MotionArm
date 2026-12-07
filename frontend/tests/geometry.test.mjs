@@ -1,9 +1,10 @@
+import { canChangeGripperSource, cvEnableBlockers } from '../src/visionPresentation.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fallbackGeometry, referencePose, tipPosition, poseAt } from '../src/geometry.ts'
 import { nextAccelerationWarning, sceneResizeAction } from '../src/displayStability.ts'
 import { buttonTelemetryFresh, coordinatedFollowLabel } from '../src/controlPresentation.ts'
-import { diagnosticOffsets, poweredConfigMatches, validFrame, validModelConfig } from '../src/telemetry.ts'
+import { diagnosticOffsets, poweredConfigMatches, validFrame, validModelConfig, validVision } from '../src/telemetry.ts'
 import { ManagementLease } from '../src/management.ts'
 import { poweredBinding, directObservationRequest, outputStageLabel, canViewHistory, recordedLimits, recordedMapping, modelMapping, mappingSignsLabel, rightTiltLabel } from '../src/powered.ts'
 
@@ -428,3 +429,49 @@ test('gripper telemetry accepts legacy 5s and hold-to-close 30s without widening
   const f = liveFrame(); f.gripper.limit_ms = 30001;
   assert.equal(validFrame(f), false);
 });
+
+
+const visionFrame = () => ({ source: 'CV', enabled: false, supported: true, fresh: true, ready: false,
+  status: 'WAITING_OPEN', reason: null, model_id: 'model-v1', raw: {open: .95, closed: .05},
+  smoothed: {open: .9, closed: .1}, candidate: 'open', confirmed: null, progress: .5,
+  sample_seq: 10, state_id: 0, generation: 1,
+  parameters: {tau_ms: 150, threshold: .85, confirm_ms: 800, min_samples: 8, max_gap_ms: 250, fresh_ms: 1000} })
+test('CV diagnostics are additive and validate probabilities, progress and sample identities', () => {
+  assert.equal(validFrame(liveFrame()), true)
+  const f = liveFrame(); f.vision = visionFrame()
+  assert.equal(validFrame(f), true)
+  for (const change of [
+    (v) => { v.raw.open = NaN }, (v) => { v.raw.closed = .9 },
+    (v) => { v.smoothed.closed = -1 }, (v) => { v.progress = 1.01 },
+    (v) => { v.sample_seq = -1 }, (v) => { v.state_id = null },
+    (v) => { v.generation = null }, (v) => { v.source = 'both' },
+    (v) => { v.status = 'mystery' }, (v) => { v.parameters.min_samples = 1 },
+  ]) { const v = visionFrame(); change(v); assert.equal(validVision(v), false) }
+  const idle = visionFrame(); idle.raw = idle.smoothed = null; idle.sample_seq = null
+  assert.equal(validVision(idle), true)
+})
+
+test('source switching waits for stopped, open software output and no record or replay', () => {
+  const f = liveFrame(); f.vision = visionFrame(); f.gripper.limit_ms = 30000
+  assert.equal(canChangeGripperSource(f, true), true)
+  assert.equal(canChangeGripperSource(f, false), false)
+  assert.equal(canChangeGripperSource(f, true, true), false)
+  for (const change of [
+    (s) => { s.control.enabled = true }, (s) => { s.control.armed = true },
+    (s) => { s.recording.active = true }, (s) => { s.replay.active = true },
+    (s) => { s.gripper.requested_open_ratio = 0 }, (s) => { s.gripper.output_open_ratio = null },
+    (s) => { s.vision.enabled = true },
+  ]) { const value = structuredClone(f); change(value); assert.equal(canChangeGripperSource(value, true), false) }
+})
+
+test('CV button explains missing inference, initialization and page lease independently', () => {
+  const f=liveFrame(); f.vision=visionFrame(); f.control.enabled=true
+  assert.deepEqual(cvEnableBlockers(f,true,false,true),[])
+  f.vision.fresh=false; f.control.enabled=false
+  const reasons=cvEnableBlockers(f,true,false,false)
+  assert.equal(reasons.length,3)
+  assert.ok(reasons.some(x=>x.includes('摄像头')))
+  assert.ok(reasons.some(x=>x.includes('初始化')))
+  assert.ok(reasons.some(x=>x.includes('管理会话')))
+  assert.equal(cvEnableBlockers(null,false,false,false).length,1)
+})

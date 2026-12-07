@@ -1,0 +1,7 @@
+# Install into a separate inference environment, never the backend environment.
+torch>=2.5
+torchvision>=0.20
+numpy>=2
+Pillow>=10
+opencv-python>=4.10
+websockets==15.0.1

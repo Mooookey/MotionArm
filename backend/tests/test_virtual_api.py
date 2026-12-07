@@ -133,6 +133,8 @@ class VirtualApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/virtual/enable").status_code, 409)
 
     def test_compound_reference_maps_true_relative_rotation_with_fixed_signs(self):
+        self.runtime.controller.gripper_source = "B"
+        self.runtime.vision.source = "B"
         reference = sensor_quaternion(73, -42, 35)
         self.enable(q=reference)
         state = self.status()

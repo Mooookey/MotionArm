@@ -166,3 +166,8 @@ main{max-width:1800px;margin:0 auto;padding:27px 27px 0}.page-heading{display:fl
   .output-panel .control-state { grid-row: 3; grid-column: 3; }
   .output-panel .direct-observation-group { grid-row: 7; grid-column: 1 / -1; }
 }
+
+/* Model and live camera share the center workspace column. */
+.model-column{min-width:0;display:flex;flex-direction:column;gap:14px;align-self:start}
+.model-column>.model-panel{width:100%;min-width:0}
+@media(max-width:800px){.model-column{grid-column:1/-1;grid-row:1}}

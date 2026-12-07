@@ -20,6 +20,7 @@ int main() {
   c.qReq[0]=c.qOut[0]=-45;c.qReq[1]=c.qReq[2]=c.qOut[1]=c.qOut[2]=60;
   c.velocity[0]=-20;c.velocity[1]=c.velocity[2]=-15;
   c.fault="WIRELESS_INIT_OR_IDENTITY";c.reason="FAULT_CLEARED_REINITIALIZE";
+  c.cvSource=true;c.cvEnabled=c.cvReady=true;c.cvGeneration=c.cvStateId=UINT32_MAX;c.cvReason="MANAGER_SESSION_CHANGED";
   c.gripCycle=UINT32_MAX;c.gripReason="MANAGER_SESSION_CHANGED";
   c.dropped=c.duplicates=c.outOfOrder=c.restarts=c.eventDrops=UINT32_MAX;
   uint32_t seq=UINT32_MAX-8;
@@ -31,7 +32,7 @@ int main() {
     const char *end=std::strchr(start,'\n');assert(end);
     std::cerr<<"line="<<(end-start+1)<<"\n";assert(end-start+1<=512);start=end+1;
   }
-  assert(batch.valid);assert(batch.length*5+1000<11520);
+  assert(batch.valid);assert(batch.length<=2048);assert(batch.length*5+1000<11520);
   robot::PoweredOutput out(kPoweredTrialProfile);out.prepared=out.committed=out.powerConfirmed=true;
   c.configureTrial(kPoweredTrialProfile);
   out.stage=robot::PoweredOutput::Stage::Holding;out.lastWriteMs=out.writeErrors=UINT32_MAX;

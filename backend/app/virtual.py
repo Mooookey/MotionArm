@@ -85,6 +85,7 @@ class VirtualController:
         self.reference_quaternion = None
         self.angle_ambiguous = False
         self.click_baseline = None
+        self.gripper_source = "B"
         self.gripper_state = "OPEN_READY"
         self.gripper_started = None
         self.gripper_cycle = 0
@@ -172,6 +173,17 @@ class VirtualController:
         if not count and not frame["b"] and self.gripper_state == "OPEN_READY":
             self.gripper_released = True
 
+    def close_cv_gripper(self):
+        if self.gripper_source != 'CV' or not self.enabled or not self.valid() or self.gripper_state != 'OPEN_READY' or self.open_out != 1:
+            raise ValueError('CV close gate rejected')
+        self.open_req = 0.
+        self.gripper_state = 'CLOSING'
+        self.gripper_started = self.clock()
+        self.gripper_cycle += 1
+        self.gripper_reason = None
+        self.gripper_released = False
+        self.event('GRIPPER', 'CV 稳定握拳闭合')
+
     def gripper_status(self, now=None):
         now = self.clock() if now is None else now
         elapsed = 0 if self.gripper_started is None else max(0, int(round((now - self.gripper_started) * 1000)))
@@ -218,7 +230,8 @@ class VirtualController:
         if any(delta >= 2**31 for delta in deltas.values()):
             self.hold("按钮计数异常，请重新初始化", disable=True)
             return True
-        self._gripper_button(deltas["bc"], frame, old, now)
+        if self.gripper_source == "B":
+            self._gripper_button(deltas["bc"], frame, old, now)
         if deltas["ac"] % 2:
             if self.armed:
                 self.hold("A 点击：跟随已暂停，B 按住夹紧、松开打开")

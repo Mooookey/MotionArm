@@ -1,0 +1,9 @@
+{
+  "backend_url": "ws://127.0.0.1:8000/ws/vision",
+  "model_dir": "models/MotionArmGestureModel_random_v1",
+  "class_to_index": {"open": 0, "closed": 1},
+  "camera": 0,
+  "device": "cpu",
+  "dependency_paths": [],
+  "log_dir": "logs"
+}

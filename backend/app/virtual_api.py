@@ -14,6 +14,8 @@ from fastapi import Body, FastAPI, HTTPException, WebSocket
 from fastapi.responses import JSONResponse, Response
 from starlette.websockets import WebSocketDisconnect
 
+from .vision_client import VisionClient
+from .vision_runtime import VisionRuntimeMixin
 from .recordings import Recordings
 from .recording_export import recording_csv
 from .protocol import finite_number
@@ -36,7 +38,7 @@ def pose_valid(value):
         for k in (*POSE_KEYS, "gripper_open_ratio")) and 0 <= value["gripper_open_ratio"] <= 1
 
 
-class VirtualRuntime:
+class VirtualRuntime(VisionRuntimeMixin):
     def __init__(self, database, config_path=None, clock=time.monotonic):
         self.clock = clock
         self.config_path = Path(config_path or ROOT / "data" / "virtual-config.json")
@@ -108,6 +110,7 @@ class VirtualRuntime:
         self.manager_observed = False
         self.robot_last_output = None
         self.manager_generation = 0
+        self.init_vision()
 
     @property
     def physical(self):
@@ -208,6 +211,8 @@ class VirtualRuntime:
         return self.last_recording
 
     def clear_manager(self):
+        if hasattr(self, "vision") and self.vision.enabled:
+            self.revoke_vision(reason="管理会话已撤销")
         self.manager_generation += 1
         self.manager_token = self.manager_at = None
         self.manager_socket = None
@@ -275,6 +280,7 @@ class VirtualRuntime:
                 self.robot_clock_total += delta
             self.robot_clock_raw = raw_time
             self.robot_parts, self.robot_received = deepcopy(parts), self.clock()
+            self.observe_robot_vision()
             if self.powered:
                 self.robot_last_output = deepcopy(parts["output"])
             self.robot_pc_received_ns = time.monotonic_ns()
@@ -364,6 +370,8 @@ class VirtualRuntime:
     async def disconnect_robot(self):
         self.clear_manager()
         self.interrupt_record("执行端已断开")
+        if self.vision_revocations:
+            await asyncio.gather(*tuple(self.vision_revocations), return_exceptions=True)
         if self.robot_link:
             await self.robot_link.close()
             self.robot_link = None
@@ -678,11 +686,13 @@ class VirtualRuntime:
                           reference_quaternion=self.robot_parts["control"]["reference_quaternion"],
                           label="实体执行端已提交软件目标／无位置反馈" if self.powered else "实体执行端软件目标／PWM锁定／无位置反馈")
         if self.physical:
-            new_buttons = self.robot_hello.get("fw_version") in ("3.1.0-powered-trial", "2.1.0-no-power")
+            new_buttons = self.cv_supported() or self.robot_hello.get("fw_version") in ("3.1.0-powered-trial", "2.1.0-no-power")
             result["button_semantics"] = "ac_toggle_follow_b_hold_gripper_v2" if new_buttons else "ac_toggle_follow_bc_toggle_gripper_v1"
             limit = self.robot_parts["gripper"]["limit_ms"]
             result["gripper_policy"] = f"close_cycle_{limit}ms_including_motion_v1"
 
+        result["vision"] = self.vision_snapshot()
+        result["gripper_source"] = self.vision.source
         return result
 
     def enable_blockers(self):
@@ -695,7 +705,9 @@ class VirtualRuntime:
         return self.controller.enable_blockers()
 
     def snapshot(self):
-        return self.robot_snapshot() if self.physical else self.virtual_snapshot()
+        state = self.robot_snapshot() if self.physical else self.virtual_snapshot()
+        state['vision'] = self.vision_snapshot()
+        return state
 
     def virtual_snapshot(self):
         c, status = self.controller, self.input_status()
@@ -937,7 +949,7 @@ class VirtualRuntime:
                              "output_target": state["joint_state"]["output_target"], "measured": None,
                              "imu": state["imu"], "buttons": state["buttons"], "owner": state["control"]["owner"],
                              "follow": state["control"]["follow"], "gripper": state["gripper"], "executor": state["executor"],
-                             "output": state.get("output"),
+                             "output": state.get("output"), "vision": self.vision_snapshot(),
                              "health": state["health"], "robot_device_ms": self.robot_parts["control"]["t_ms"],
                              "clock_domain": "robot_monotonic_extended", "pc_received_ns": self.robot_pc_received_ns,
                              "pc_elapsed_ms": round((now - self.started) * 1000),
@@ -949,6 +961,7 @@ class VirtualRuntime:
     def step(self, now=None):
         now = self.clock() if now is None else now
         c = self.controller
+        self.step_vision()
         if self.manager_token and now - self.manager_at >= .75:
             self.clear_manager()
             if self.executor_kind == "virtual":
@@ -994,7 +1007,7 @@ class VirtualRuntime:
                     "requested": c.joint_state()["requested"], "output_target": c.joint_state()["output_target"],
                     "imu": state["imu"], "buttons": state["buttons"], "owner": c.owner,
                     "follow": state["control"]["follow"], "imu_seq": c.frame["seq"], "device_ms": c.frame["ms"],
-                    "gripper": state["gripper"], "executor": state["executor"], "measured": None,
+                    "gripper": state["gripper"], "executor": state["executor"], "measured": None, "vision": self.vision_snapshot(),
                     "clock_domain": "backend_monotonic", "backend_t_ms": round((now - self.started) * 1000),
                 })
                 if finished:
@@ -1021,11 +1034,13 @@ def create_virtual_app(db_path=None, config_path=None, executor_kind="virtual"):
         runtime = VirtualRuntime(database, config_path or os.environ.get("MOTIONARM_VIRTUAL_CONFIG"))
         runtime.executor_kind = executor_kind
         application.state.motionarm = runtime
+        application.state.vision_client = VisionClient(ROOT)
         task = asyncio.create_task(runtime.generate())
         try:
             yield
         finally:
             await runtime.stop_control("服务关闭")
+            await application.state.vision_client.stop()
             await runtime.disconnect_robot()
             await runtime.disconnect()
             runtime.stop_replay()
@@ -1042,7 +1057,7 @@ def create_virtual_app(db_path=None, config_path=None, executor_kind="virtual"):
     @app.middleware("http")
     async def local_requests(request, next_handler):
         from urllib.parse import urlparse
-        if request.url.hostname not in LOCAL_HOSTS or (request.method == "POST" and request.headers.get("origin")
+        if request.url.hostname not in LOCAL_HOSTS or (request.method in ("POST", "PATCH", "PUT", "DELETE") and request.headers.get("origin")
                 and urlparse(request.headers["origin"]).hostname not in LOCAL_HOSTS):
             return JSONResponse({"detail": "仅允许本机访问"}, status_code=403)
         return await next_handler(request)
@@ -1102,6 +1117,99 @@ def create_virtual_app(db_path=None, config_path=None, executor_kind="virtual"):
                 await asyncio.gather(*tasks, return_exceptions=True)
                 if bound_token and rt().manager_token == bound_token and rt().manager_socket is identity:
                     await rt().stop_control("管理 WebSocket 已断开，请重新初始化")
+
+    @app.websocket('/ws/vision')
+    async def vision_socket(socket: WebSocket):
+        from urllib.parse import urlparse
+        origin = socket.headers.get('origin')
+        if socket.url.hostname not in LOCAL_HOSTS or origin and urlparse(origin).hostname not in LOCAL_HOSTS:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        session = None
+        try:
+            hello = await asyncio.wait_for(socket.receive_json(), 3)
+            if not isinstance(hello,dict) or hello.get('type') != 'hello':
+                await socket.close(code=1008)
+                return
+            session = rt().vision.connect(hello.get('model_id'))
+            await socket.send_json(dict(type='hello',session_id=session,vision=rt().vision_snapshot()))
+            async def statuses():
+                while True:
+                    await socket.send_json(dict(type='status',vision=rt().vision_snapshot()))
+                    await asyncio.sleep(.1)
+            async def samples():
+                while True:
+                    message = await socket.receive_json()
+                    if not isinstance(message,dict):
+                        continue
+                    if message.get('type')=='offline' and message.get('session_id')==session:
+                        return
+                    if message.get('type')=='sample':
+                        rt().ingest_vision(message)
+            tasks = {asyncio.create_task(statuses()),asyncio.create_task(samples())}
+            try:
+                done,_ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    await task
+            finally:
+                # A client disconnect may cancel the endpoint's enclosing scope.
+                # Always drain both tasks before leaving the producer session.
+                with CancelScope(shield=True):
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks,return_exceptions=True)
+        except asyncio.CancelledError:
+            pass  # Session revocation still runs in finally below.
+        except (WebSocketDisconnect,RuntimeError,ValueError,TimeoutError):
+            with suppress(RuntimeError,WebSocketDisconnect):
+                await socket.close(code=1008)
+        finally:
+            if session and session==rt().vision.session:
+                rt().revoke_vision('DISCONNECTED','识别程序已断开，需重新启用')
+                rt().vision.disconnect(session)
+
+    @app.post('/api/gripper/source')
+    async def gripper_source(body: dict = Body(...)):
+        async with rt().lock:
+            return await rt().select_gripper_source(body.get('source'))
+
+    @app.get('/api/vision/client')
+    async def vision_client_status():
+        return app.state.vision_client.snapshot()
+
+    @app.post('/api/vision/client/start')
+    async def vision_client_start():
+        # Starts inference only; never initializes or enables the robot.
+        return await app.state.vision_client.start()
+
+    @app.post('/api/vision/client/stop')
+    async def vision_client_stop():
+        # No management lease, live telemetry or enabled flag required to stop.
+        rt().revoke_vision(reason='网页结束识别，请求开爪')
+        return await app.state.vision_client.stop()
+
+    @app.get('/api/vision/client/preview')
+    async def vision_client_preview():
+        frame = app.state.vision_client.preview()
+        return Response(content=frame or b'', status_code=200 if frame else 204,
+                        media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/vision/enable')
+    async def vision_enable(body: dict = Body(...)):
+        async with rt().lock:
+            return await rt().enable_vision(body)
+
+    @app.post('/api/vision/disable')
+    async def vision_disable():
+        rt().revoke_vision(reason='用户停用 CV')
+        return rt().vision_snapshot()
+
+    @app.patch('/api/vision/config')
+    async def vision_config(body: dict = Body(...)):
+        rt().vision.configure(body.get('parameters'))
+        rt().note_vision()
+        return rt().vision_snapshot()
 
     @app.get("/api/input/ports")
     async def ports():
