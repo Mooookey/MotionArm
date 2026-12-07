@@ -47,9 +47,9 @@ cd frontend
 npm ci
 ```
 
-将完整模型包另行复制到 `data/vision/models/MotionArmGestureModel_random_v1/`。它应包含 `model_config.json`、`model.py`、`predict.py`、`weights.pth` 等原模型包文件，不能只复制权重。`client.json` 指定模型目录、相机编号、`class_to_index`；相对路径以此配置文件所在目录为基准。`launcher.json` 的 `python` 指向推理环境，相对路径以仓库根目录为基准；`MOTIONARM_VISION_PYTHON` 环境变量优先。
+当前运行模型已随仓库发布在 `models/MotionArmGestureModel_random_v1/`，拉取分支即可获得。配置样例使用 `../../models/MotionArmGestureModel_random_v1`（相对 `data/vision/client.json`）。它应包含 `model_config.json`、`model.py`、`predict.py`、`weights.pth` 等原模型包文件，不能只复制权重。`client.json` 指定模型目录、相机编号、`class_to_index`；相对路径以此配置文件所在目录为基准。`launcher.json` 的 `python` 指向推理环境，相对路径以仓库根目录为基准；`MOTIONARM_VISION_PYTHON` 环境变量优先。
 
-本机已配置为复用 `exp3/vision_gripper/.venv_infer`，队员不要照抄本机绝对路径。模型权重、本机配置、依赖环境、相机预览、运行日志、数据库与固件二进制被 Git 忽略，不会随源码上传；模型包需另行交接。
+本机已配置为复用 `exp3/vision_gripper/.venv_infer`，队员不要照抄本机绝对路径。当前模型运行包与权重在 `models/` 随 Git 发布；本机配置、依赖环境、相机预览、运行日志、数据库与固件二进制继续被 Git 忽略。
 
 ## 启动与实物操作
 

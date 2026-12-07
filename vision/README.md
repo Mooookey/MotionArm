@@ -13,8 +13,8 @@
 ## 移到另一台电脑
 
 1. 在仓库 `data/vision/` 下建立独立 Python 环境，并安装 `vision/requirements.txt`；不要将推理依赖装进后端环境。
-2. 将模型包完整放入 `data/vision/models/`。模型包包含可信本地 Python 代码和权重，须保留 `model_config.json`、`model.py`、`predict.py` 和哈希校验。
-3. 复制 `vision/config.example.json` 到 `data/vision/client.json`，调整模型路径和摄像头编号。配置里的相对路径以**配置文件所在目录**为基准；示例默认模型放在该目录下的 `models/MotionArmGestureModel_random_v1`，日志放在 `logs`。
+2. 仓库已包含 `models/MotionArmGestureModel_random_v1/` 运行包及真实权重，拉取当前分支即可获得，无需另行复制模型。
+3. 复制 `vision/config.example.json` 到 `data/vision/client.json`，调整模型路径和摄像头编号。配置里的相对路径以**配置文件所在目录**为基准；示例默认使用仓库 `models/MotionArmGestureModel_random_v1`（配置值为 `../../models/MotionArmGestureModel_random_v1`），日志放在 `logs`。
 4. 设置环境变量 `MOTIONARM_VISION_PYTHON` 指向推理环境的 `python.exe`，运行 `vision/launch-linked.cmd`。也可直接运行 `python vision/linked_gesture.py --config data/vision/client.json`。
 
 `--camera 1` 可临时覆盖摄像头编号。修改编号后重新启动窗口。`--check-model` 只加载模型和验证预处理，不打开相机、不连接机械臂。
@@ -33,7 +33,7 @@ ROI 与已验证的采集程序一致：画面短边的 85% 中心正方形，**
 - 暂停／相机失败主动结束会话；网络中断依靠后端 1 秒时限松爪。恢复数据仍需网页重新启用 CV，且重新稳定张手。
 - 稳定参数由后端配置，本入口没有第二套平滑或确认阈值。持续握拳不续期 30 秒闭合上限。
 
-模型权重、日志和本地配置均放在已忽略的 `data/`，不应提交摄像头数据或权重到仓库。现有电脑为离线运行而配置的 `dependency_paths` 仅追加查找路径，优先使用推理环境已有包；可在新环境完整安装依赖后将它清空。
+当前运行模型及权重已发布在仓库 `models/`；日志、本地配置和摄像头数据继续放在已忽略的 `data/`。现有电脑为离线运行而配置的 `dependency_paths` 仅追加查找路径，优先使用推理环境已有包；可在新环境完整安装依赖后将它清空。
 
 ## 自检
 
