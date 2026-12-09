@@ -1,4 +1,5 @@
 import type { ModelConfig, Pose, Telemetry } from './types'
+import { validPhysicalReplay } from './physicalReplay.ts'
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const nullableNumber = (value: unknown) => value === null || finite(value)
@@ -24,7 +25,7 @@ export function validFrame(value: unknown): value is Telemetry {
   const output = t.output ?? t.executor?.output
   const currentOutputAvailable = powered && t.executor.connected && output?.stage === 'holding'
   const outputValid = !powered || (output == null ? !t.executor.connected :
-    t.executor.protocol_version === 3 && typeof t.executor.boot_id === 'string' && t.executor.boot_id.length > 0 &&
+    t.executor.protocol_version === 4 && typeof t.executor.boot_id === 'string' && t.executor.boot_id.length > 0 &&
     typeof output.profile_hash === 'string' && output.profile_hash.length > 0 &&
     t.executor.profile_hash === output.profile_hash &&
     ['locked', 'holding', 'unknown', 'disabled'].includes(output.stage) &&
@@ -48,7 +49,13 @@ export function validFrame(value: unknown): value is Telemetry {
     (g.remaining_ms === null || g.remaining_ms >= 0 && g.remaining_ms <= 5000) &&
     counter(g.cycle_id) && g.cycle_id !== null && typeof g.reclose_blocked === 'boolean' &&
     (g.auto_open_reason === null || typeof g.auto_open_reason === 'string')
-  return t.schema_version === 5 && t.source === 'wearable' && finite(t.server_time_ms) &&
+  // Robot may have released REPLAY ownership after committing open while the
+  // host still awaits the dedicated completion event and durable run log.
+  const replayLogPending = powered && t.control?.owner === 'NONE' && currentOutputAvailable &&
+    output?.pwm_enabled === true && isPose(t.joint_state?.output_target) &&
+    t.joint_state.output_target.gripper_open_ratio === 1 && g?.requested_open_ratio === 1 && g.output_open_ratio === 1 &&
+    t.control.enabled === false && t.control.armed === false && t.control.follow?.reference_quaternion === null
+  return t.schema_version === 6 && t.source === 'wearable' && finite(t.server_time_ms) &&
     (virtual || robot) && outputValid && typeof t.input.status === 'string' &&
     optionalAge(t.input.transport_age_ms) && optionalAge(t.executor.age_ms) &&
     (t.input.wireless_fresh === undefined || typeof t.input.wireless_fresh === 'boolean') &&
@@ -59,6 +66,7 @@ export function validFrame(value: unknown): value is Telemetry {
     nullableNumber(t.imu.roll_deg) && nullableNumber(t.imu.pitch_deg) &&
     typeof t.buttons?.a === 'boolean' && typeof t.buttons.b === 'boolean' && counter(t.buttons.ac) && counter(t.buttons.bc) &&
     typeof t.control?.enabled === 'boolean' && typeof t.control.armed === 'boolean' &&
+    ['NONE', 'WEARABLE', 'REPLAY'].includes(t.control.owner) &&
     typeof t.control.can_enable === 'boolean' && typeof t.control.gate_status === 'string' &&
     (typeof t.control.observation_ready === 'boolean' || !powered && t.control.observation_ready === undefined) &&
     (t.control.direct_observation == null || typeof t.control.direct_observation.note === 'string' &&
@@ -70,7 +78,14 @@ export function validFrame(value: unknown): value is Telemetry {
     !!t.joint_state && nullablePose(t.joint_state.requested) && nullablePose(t.joint_state.output_target) && t.joint_state.measured === null &&
     (!powered || currentOutputAvailable || t.joint_state.output_target === null) &&
     (t.joint_state.last_committed_target === undefined || t.joint_state.last_committed_target === null || isPose(t.joint_state.last_committed_target)) &&
-    typeof t.recording?.active === 'boolean' && typeof t.replay?.active === 'boolean' && Array.isArray(t.events)
+    typeof t.recording?.active === 'boolean' && typeof t.replay?.active === 'boolean' && validPhysicalReplay(t.physical_replay) &&
+    !(t.replay.active && t.physical_replay.active) && (!t.physical_replay.active || powered) &&
+    (!powered || !t.physical_replay.known || !['aligning', 'running'].includes(t.physical_replay.phase) || t.control.owner === 'REPLAY') &&
+    (!powered || !t.physical_replay.known || t.physical_replay.phase !== 'releasing' || t.control.owner === 'REPLAY' || replayLogPending) &&
+    (!powered || t.control.owner !== 'REPLAY' || !t.control.enabled && !t.control.armed && t.control.follow.reference_quaternion === null) &&
+    (!t.physical_replay.can_start || powered && t.executor.connected && output?.stage === 'holding' && output.pwm_enabled === true && output.prepared &&
+      !t.control.enabled && !t.control.armed && !t.recording.active && !t.replay.active && t.input.wireless_fresh === true && !t.buttons.a && !t.buttons.b && t.imu.valid) &&
+    Array.isArray(t.events)
 }
 
 export function validModelConfig(value: unknown): value is ModelConfig {

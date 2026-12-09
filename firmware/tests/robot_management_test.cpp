@@ -123,5 +123,14 @@ int main(){
   assert(Serial.output.find("hello_ack")!=std::string::npos && Serial.output.find("OLD_RESPONSE")==std::string::npos);
   assert(Serial.output.find("\"request_type\":\"stop\"")==std::string::npos);
   const auto sentOnce=Serial.output;flushManagementResponses();assert(Serial.output==sentOnce);
+#if MOTIONARM_POWERED_TRIAL
+  ESP.freeHeap=UINT32_MAX;
+  Message maximalHello("hello",UINT32_MAX);maximalHello.text("role","pc");
+  const auto boundedHello=maximalHello.send();
+  assert(boundedHello.size()<=512&&boundedHello.find("\"free_heap_bytes\":4294967295")!=std::string::npos);
+  std::cout<<"v4 worst hello bytes="<<boundedHello.size()<<" including LF\n";
+#else
+  assert(sentOnce.find("free_heap_bytes")==std::string::npos);
+#endif
   std::cout<<"management outbox pressure, whole-line priority, supersession and once-only drain passed\n";
 }

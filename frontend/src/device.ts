@@ -41,7 +41,7 @@ export const useDevice = defineStore('device', () => {
       if (typeof value === 'object' && value !== null && 'source' in value) {
         const source = (value as { source: unknown }).source
         incompatible.value = source === 'wearable'
-          ? '后端遥测格式不兼容，需要执行端 V5 服务。请同步更新前后端。'
+          ? '后端遥测格式不兼容，需要执行端 V6 服务。请同步更新前后端。'
           : '当前后端输入为 ' + String(source) + '。请使用 wearable 模式启动服务。'
       }
       return

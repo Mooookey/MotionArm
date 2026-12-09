@@ -14,6 +14,7 @@ inline uint32_t hostNow=0;
 inline uint32_t millis(){return hostNow;}
 inline void delay(unsigned ms){hostNow+=ms;}
 inline uint32_t esp_random(){static uint32_t n=1;return ++n;}
+struct HostEsp {uint32_t freeHeap=200000;uint32_t getFreeHeap()const{return freeHeap;}} inline ESP;
 constexpr int UART_CLK_SRC_APB=1;
 struct HostSerial {
   std::string output,input;size_t cursor=0;

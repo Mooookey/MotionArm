@@ -1,6 +1,6 @@
 """Bounded robot USB management and atomic ESP-NOW/control snapshots.
 
-USB v2 is permanently locked. Explicit v3 adds guarded, bounded diagnostics;
+USB v2 is permanently locked. Explicit v4 adds guarded diagnostics and MAR1 replay;
 continuous motion authority stays on the robot's wireless controller.
 """
 import asyncio
@@ -18,7 +18,7 @@ from .wearable import validate_frame
 
 ROBOT_MAC = "C0:CD:D6:D0:9B:54"
 GROUPS = frozenset(("control", "imu", "targets", "gripper", "health"))
-POWERED_GROUPS = GROUPS | {"output"}
+POWERED_GROUPS = GROUPS | {"output", "replay"}
 POSE_KEYS = ("base_yaw_deg", "shoulder_down_deg", "elbow_down_deg", "gripper_open_ratio")
 
 
@@ -42,7 +42,7 @@ def decode(raw, version=2):
     item = json.loads(raw, parse_constant=reject)
     if not isinstance(item, dict) or item.get("v") != version or not integer(item.get("seq")):
         raise ValueError(f"robot USB v{version} required")
-    if item.get("type") not in (POWERED_GROUPS if version == 3 else GROUPS) | {"hello_ack", "ack", "nack", "event"}:
+    if item.get("type") not in (POWERED_GROUPS if version == 4 else GROUPS) | {"hello_ack", "ack", "nack", "event", "chunk_ack"}:
         raise ValueError("robot frame type")
     if not isinstance(item.get("boot_id"), str) or not 1 <= len(item["boot_id"]) <= 64:
         raise ValueError("robot boot identity")
@@ -60,11 +60,12 @@ def wearable_frame(item):
 
 class SnapshotAssembler:
     """Only a complete same-cycle snapshot may change public target state."""
-    def __init__(self, clock=time.monotonic, mode="robot_no_power"):
+    def __init__(self, clock=time.monotonic, mode="robot_no_power", profile=None):
         self.clock = clock
         self.mode = mode
         self.groups = POWERED_GROUPS if mode == "robot_powered" else GROUPS
-        self.budget = 3072 if mode == "robot_powered" else 2048
+        self.budget = 3584 if mode == "robot_powered" else 2048
+        self.profile = profile or (trial_profile() if mode == "robot_powered" else None)
         self.clear()
 
     def clear(self):
@@ -103,23 +104,23 @@ class SnapshotAssembler:
         if set(self.parts) != self.groups:
             return None
         result = self.parts
-        self.validate(result, self.mode)
+        self.validate(result, self.mode, self.profile)
         self.published = key[0]
         self.parts = {}
         return result
 
     @staticmethod
-    def validate(parts, mode="robot_no_power"):
+    def validate(parts, mode="robot_no_power", profile=None):
         c, t, g, h = (parts[k] for k in ("control", "targets", "gripper", "health"))
         powered = mode == "robot_powered"
-        version = 3 if powered else 2
+        version = 4 if powered else 2
         if (h.get("mode") != mode or h.get("mac", "").upper() != ROBOT_MAC
                 or any(p.get("v") != version for p in parts.values())
                 or not powered and h.get("output_locked") is not True):
             raise ValueError("robot identity/protocol/output lock mismatch")
         if powered:
             o = parts.get("output", {})
-            settings, expected_hash = trial_profile()
+            settings, expected_hash = profile or trial_profile()
             if (o.get("profile_hash") != expected_hash or o.get("stage") not in ("locked", "holding", "unknown", "disabled")
                     or any(type(o.get(k)) is not bool for k in ("committed", "power_confirmed", "prepared", "diagnostic_active"))
                     or not (o.get("pwm_enabled") is None if o.get("stage") == "unknown" else type(o.get("pwm_enabled")) is bool)
@@ -143,7 +144,7 @@ class SnapshotAssembler:
         for key in ("enabled", "armed", "angle_ambiguous", "can_enable"):
             if type(c.get(key)) is not bool:
                 raise ValueError("robot control flags")
-        if c.get("owner") not in ("NONE", "WEARABLE"):
+        if c.get("owner") not in (("NONE", "WEARABLE", "REPLAY") if powered else ("NONE", "WEARABLE")):
             raise ValueError("robot control owner")
         if not isinstance(c.get("reason"), str) or len(c["reason"]) > 96 or (c.get("fault") is not None and not isinstance(c["fault"], str)):
             raise ValueError("robot control reason")
@@ -156,6 +157,20 @@ class SnapshotAssembler:
             raise ValueError("robot relative rotation")
         if c["enabled"] and (q is None or vector is None):
             raise ValueError("initialized robot has no reference")
+        if powered:
+            r = parts.get("replay", {})
+            if (r.get("phase") not in ("idle", "uploading", "ready", "aligning", "running", "releasing", "completed", "aborted", "fault")
+                    or any(not integer(r.get(k)) for k in ("elapsed_ms", "duration_ms", "node", "next_chunk", "bytes", "total", "hb_ms"))
+                    or any(r.get(k) is not None and not integer(r[k]) for k in ("stop_ms", "calc_ms", "commit_ms"))
+                    or any(r.get(k) is not None and (not isinstance(r[k], str) or len(r[k]) != 32 or any(c not in "0123456789abcdef" for c in r[k])) for k in ("trajectory_id", "run_id"))
+                    or r.get("reason") is not None and not isinstance(r["reason"], str)):
+                raise ValueError("robot replay diagnostics")
+            if c["owner"] == "REPLAY" and (c["enabled"] or c["armed"] or q is not None):
+                raise ValueError("replay cannot own live following")
+            if c["owner"] == "REPLAY" and r["phase"] not in ("aligning", "running", "releasing"):
+                raise ValueError("replay owner outside execution phase")
+            if r["phase"] in ("aligning", "running", "releasing") and c["owner"] != "REPLAY":
+                raise ValueError("robot replay authority mismatch")
         if not all(pose_valid(t.get(k)) for k in ("requested", "output_target")) or t.get("measured") is not None:
             raise ValueError("robot software targets")
         if powered and any(not low <= t[kind][key] <= high
@@ -189,10 +204,13 @@ def profile_hash_valid(value):
 
 
 class RobotLink:
-    def __init__(self, receiver, device, serial_factory=None, mode="robot_no_power"):
+    def __init__(self, receiver, device, serial_factory=None, mode="robot_no_power", profile=None):
         self.receiver, self.device = receiver, device
         self.mode = mode
-        self.version = 3 if mode == "robot_powered" else 2
+        self.version = 4 if mode == "robot_powered" else 2
+        self.profile = profile or (trial_profile() if self.version == 4 else None)
+        self.stats = {"heartbeats": 0, "heartbeat_max_gap_ms": 0., "callback_max_delay_ms": 0.}
+        self.last_heartbeat = None
         self.serial_factory = serial_factory
         self.halt = threading.Event()
         self.commands = Queue(maxsize=4)
@@ -204,6 +222,7 @@ class RobotLink:
         loop = asyncio.get_running_loop()
         def emit(item):
             if not self.halt.is_set():
+                item["worker_received_ns"] = time.monotonic_ns()
                 loop.call_soon_threadsafe(self.receiver, item)
         self.thread = threading.Thread(target=self._run, args=(emit,), daemon=True)
         self.thread.start()
@@ -215,7 +234,7 @@ class RobotLink:
         self.heartbeat_until = 0.
 
     async def request(self, kind, **payload):
-        if kind not in (("init", "stop", "prepare", "enable_output", "test_joint", "disable_output") if self.version == 3 else ("init", "stop")):
+        if kind not in (("init", "stop", "prepare", "enable_output", "test_joint", "disable_output", "replay_begin", "replay_chunk", "replay_commit", "replay_start") if self.version == 4 else ("init", "stop")):
             raise ValueError("USB motion targets are unavailable")
         future = Future()
         try:
@@ -244,7 +263,7 @@ class RobotLink:
         while not self.halt.is_set():
             emit({"type": "connecting"})
             try:
-                port = factory(baudrate=230400 if self.version == 3 else 115200, timeout=.02, write_timeout=.1)
+                port = factory(baudrate=230400 if self.version == 4 else 115200, timeout=.02, write_timeout=.1)
                 port.port, port.dtr, port.rts = self.device, False, False
                 with port:
                     self._listen(port, emit)
@@ -272,7 +291,7 @@ class RobotLink:
         inflight = None
         next_hello = next_heartbeat = 0.
         deadline = time.monotonic() + 3
-        assembler = SnapshotAssembler(mode=self.mode)
+        assembler = SnapshotAssembler(mode=self.mode, profile=self.profile)
         def send(kind, **payload):
             nonlocal seq
             seq = (seq + 1) & 0xffffffff
@@ -293,6 +312,9 @@ class RobotLink:
                     next_hello = now + .5
                 if session and now < self.heartbeat_until and now >= next_heartbeat:
                     send("heartbeat", session_id=session)
+                    if self.last_heartbeat is not None:
+                        self.stats["heartbeat_max_gap_ms"] = max(self.stats["heartbeat_max_gap_ms"], (now-self.last_heartbeat)*1000)
+                    self.last_heartbeat = now; self.stats["heartbeats"] += 1
                     next_heartbeat = now + .1
                 try:
                     request = self.stops.get_nowait()
@@ -311,7 +333,9 @@ class RobotLink:
                         pass
                 if request:
                     kind, payload, future, expires = request
-                    if not session or expires <= now or future.cancelled():
+                    expected_session = payload.pop("_session_id", session)
+                    expected_boot = payload.pop("_boot_id", boot)
+                    if not session or expected_session != session or expected_boot != boot or expires <= now or future.cancelled():
                         self.resolve(future, error="no current robot session")
                     else:
                         sent = send(kind, session_id=session, **payload)
@@ -345,7 +369,9 @@ class RobotLink:
                                 or self.version == 2 and item.get("output_locked") is not True
                                 or not isinstance(item.get("session_id"), str)):
                             raise ValueError("robot identity or output lock rejected")
-                        if self.version == 3 and item.get("profile_hash") != trial_profile()[1]:
+                        if self.version == 4 and (item.get("profile_hash") != self.profile[1]
+                                or item.get("replay_version") != 1 or item.get("max_replay_bytes") != 16384
+                                or item.get("max_replay_knots") != 512 or item.get("max_replay_events") != 128 or item.get("chunk_bytes") != 96):
                             raise ValueError("robot profile hash rejected")
                         boot, session = item["boot_id"], item["session_id"]
                         self.disarm()  # HELLO/reconnect can never restore control.
@@ -356,8 +382,8 @@ class RobotLink:
                         continue
                     if item["boot_id"] != boot:
                         raise ValueError("robot restarted")
-                    if item["type"] in ("ack", "nack"):
-                        if inflight and item["seq"] == inflight[0] and item.get("request_type") == inflight[1]:
+                    if item["type"] in ("ack", "nack", "chunk_ack"):
+                        if inflight and item["seq"] == inflight[0] and (item.get("request_type") == inflight[1] or item["type"] == "chunk_ack" and inflight[1] == "replay_chunk"):
                             self.resolve(inflight[2], item)
                             inflight = None
                         continue

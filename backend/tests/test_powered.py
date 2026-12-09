@@ -18,7 +18,7 @@ PROFILE, HASH = trial_profile()
 def powered_parts(number=1, stage="locked", prepared=False, enabled=False):
     parts = robot_parts(number, enabled=enabled)
     for item in parts.values():
-        item["v"] = 3
+        item["v"] = 4
     parts["health"].update(mode="robot_powered", output_locked=stage in ("locked", "disabled"), manager_active=prepared)
     parts["targets"].update(requested=pose([0, 45, 45], 1), output_target=pose([0, 45, 45], 1))
     parts["output"] = {**{k: parts["control"][k] for k in ("v", "boot_id", "snapshot_id", "t_ms")},
@@ -29,6 +29,10 @@ def powered_parts(number=1, stage="locked", prepared=False, enabled=False):
         "power_confirmed": stage == "holding", "prepared": prepared, "diagnostic_active": False,
         "trial_limits_deg": deepcopy(PROFILE["operating_limits_deg"]),
         "max_velocity_deg_s": PROFILE["speed_deg_s"], "max_acceleration_deg_s2": PROFILE["acceleration_deg_s2"]}
+    parts["replay"] = {**{k: parts["control"][k] for k in ("v", "boot_id", "snapshot_id", "t_ms")},
+        "type": "replay", "seq": number*7+6, "phase": "idle", "trajectory_id": None, "run_id": None,
+        "elapsed_ms": 0, "duration_ms": 0, "node": 0, "next_chunk": 0, "bytes": 0, "total": 0,
+        "reason": None, "hb_ms": 0, "stop_ms": None}
     return parts
 
 
@@ -58,9 +62,9 @@ class PoweredProtocolTests(unittest.TestCase):
         assembler = SnapshotAssembler(mode="robot_powered")
         for item in list(parts.values())[:-1]:
             self.assertIsNone(assembler.feed(item, len(json.dumps(item).encode())))
-        self.assertIsNotNone(assembler.feed(parts["output"], 500))
+        self.assertIsNotNone(assembler.feed(parts["replay"], 300))
         raw = json.dumps(parts["output"], separators=(",", ":")).encode() + b"\n"
-        self.assertEqual(decode(raw, 3)["profile_hash"], HASH)
+        self.assertEqual(decode(raw, 4)["profile_hash"], HASH)
         with self.assertRaises(ValueError):
             decode(raw)
         with self.assertRaises(ValueError):
@@ -341,7 +345,7 @@ class PoweredApiTests(unittest.TestCase):
     def test_wrong_profile_hello_or_snapshot_revokes_without_callback_exception(self):
         self.setup_robot()
         self.on_server(lambda: self.runtime.robot_receive({"type": "hello_ack", "boot_id": "robot-test", "mac": ROBOT_MAC,
-            "profile_hash": "sha256:" + "b"*64, "protocol_version": 3, "mode": "robot_powered", "output_locked": True}))
+            "profile_hash": "sha256:" + "b"*64, "protocol_version": 4, "mode": "robot_powered", "output_locked": True}))
         self.assertEqual(self.status()["executor"]["status"], "incompatible")
         self.assertIsNone(self.runtime.manager_token)
         self.assertFalse(self.status()["control"]["can_enable"])
@@ -349,7 +353,7 @@ class PoweredApiTests(unittest.TestCase):
     def setup_robot(self):
         self.assertEqual(self.client.post("/api/executor/select", json={"kind": "robot_powered"}).status_code, 200)
         self.on_server(lambda: self.runtime.robot_receive({"type": "hello_ack", "boot_id": "robot-test", "mac": ROBOT_MAC,
-            "profile_hash": HASH, "protocol_version": 3, "mode": "robot_powered", "output_locked": True}))
+            "profile_hash": HASH, "protocol_version": 4, "mode": "robot_powered", "output_locked": True}))
         runtime = self.runtime
         class Link:
             calls = []
@@ -435,7 +439,7 @@ class PoweredApiTests(unittest.TestCase):
         self.on_server(lambda: self.runtime.robot_receive({"type": "snapshot", "parts": powered_parts(self.link.number, "holding", True, True)}))
         self.assertEqual(self.client.post("/api/recordings/stop").json()["status"], "completed")
         original = self.client.get("/api/recordings/" + record["id"]).json()
-        self.assertEqual(original["metadata"]["schema_version"], 5)
+        self.assertEqual(original["metadata"]["schema_version"], 6)
         self.assertEqual(original["metadata"]["profile_hash"], HASH)
         rows = list(csv.DictReader(io.StringIO(self.client.get("/api/recordings/" + record["id"] + "/export").text.lstrip("\ufeff"))))
         self.assertEqual(rows[0]["pwm_base"], "330")

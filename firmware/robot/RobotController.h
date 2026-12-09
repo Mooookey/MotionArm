@@ -32,6 +32,12 @@ class Controller {
     for(unsigned i=0;i<2;++i)jointSigns[i]=profile.jointSigns[i];
   }
   void managementEvent(const char *code,uint32_t now) { event(code,now); }
+  bool replayClose(uint32_t now) {
+    serviceDeadline(now);
+    if(!gripCanClose()){event("GRIPPER_CLOSE_BLOCKED",now);return false;}
+    clickGrip(now);return true;
+  }
+  void replayOpen(const char *why,uint32_t now) { requestOpen(why,now); }
   void seedStartupOutput() {
     for(unsigned i=0;i<3;++i)qReq[i]=qOut[i]=startup[i];
     for(float &v:velocity)v=0;
@@ -49,11 +55,15 @@ class Controller {
 
   uint32_t ageMs(uint32_t now) const {
     if (!haveInput) return UINT32_MAX;
-    const uint64_t age = uint64_t(input.ageMs) + uint32_t(now - arrived_);
+    // Unsigned elapsed supports the real millis wrap. The sketch refreshes now
+    // after reading its mailbox; never interpret an arbitrarily old arrival as
+    // a future timestamp with zero age.
+    const uint32_t elapsed=uint32_t(now-arrived_);
+    const uint64_t age = uint64_t(input.ageMs) + elapsed;
     return age > UINT32_MAX ? UINT32_MAX : uint32_t(age);
   }
   bool valid(uint32_t now) const {
-    return haveInput && (input.flags & (motionarm::imuValid | motionarm::buttonsPrimed)) ==
+    return haveInput && !inputTimedOut_ && (input.flags & (motionarm::imuValid | motionarm::buttonsPrimed)) ==
       (motionarm::imuValid | motionarm::buttonsPrimed) && input.who == 0x68 &&
       input.calibrationSamples == 250 && input.rejection == 0 && ageMs(now) < motionarm::timeoutMs && quaternionValid_;
   }
@@ -127,6 +137,7 @@ class Controller {
     } else dropped += uint32_t(frame.seq - input.seq) - 1;
     input = frame; haveInput = true; arrived_ = arrived;
     quaternionValid_ = normalizeInput();
+    inputTimedOut_ = false; // Only an accepted new sequence may clear timeout.
     if (lost || !valid(now)) stop("INPUT_INVALID", now);
     const bool still = valid(now) && !(input.flags & (motionarm::buttonA | motionarm::buttonB)) &&
       std::sqrt(input.gyroDps[0]*input.gyroDps[0]+input.gyroDps[1]*input.gyroDps[1]+input.gyroDps[2]*input.gyroDps[2]) < 5;
@@ -155,6 +166,7 @@ class Controller {
   }
   void tick(uint32_t now, bool advanceOutputs=true) {
     serviceDeadline(now);
+    if(haveInput && ageMs(now)>=motionarm::timeoutMs)inputTimedOut_=true;
     const uint32_t elapsed = haveTick_ ? uint32_t(now - lastTick_) : 0;
     if ((enabled || diagnosticActive) && !valid(now)) stop("INPUT_TIMEOUT", now);
     if (!haveTick_) { lastTick_ = now; haveTick_ = true; return; }
@@ -209,6 +221,7 @@ class Controller {
   Event events_[eventCapacity]{};
   uint8_t stableCount_ = 0, eventRead_ = 0, eventCount_ = 0;
   uint32_t arrived_ = 0, lastTick_ = 0, baselineA_ = 0, baselineB_ = 0;
+  bool inputTimedOut_ = false;
   uint32_t retiredBoots_[8]{};
   uint8_t retiredIndex_ = 0;
   bool quaternionValid_ = false, haveTick_ = false, gripReady_ = true, haveGripCycle_ = false;

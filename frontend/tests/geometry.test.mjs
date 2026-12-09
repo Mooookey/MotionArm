@@ -105,22 +105,23 @@ test('robot button levels depend on fresh wireless receipt rather than IMU valid
 })
 
 const liveFrame = () => ({
-  schema_version: 5, source: 'wearable', server_time_ms: 1000,
+  schema_version: 6, source: 'wearable', server_time_ms: 1000,
   input: { kind: 'imu_usb', status: 'valid', attitude_representation: 'quaternion_sensor_to_world_v3' },
   executor: { kind: 'virtual', connected: true, output_locked: true },
   gripper: { state: 'OPEN_READY', requested_open_ratio: 1, output_open_ratio: 1, limit_ms: 5000, elapsed_ms: 0, remaining_ms: null, cycle_id: 0, auto_open_reason: null, reclose_blocked: false },
   imu: { valid: true, quaternion: [1, 0, 0, 0], gyro_dps: [0, 0, 0], accel_g: [0, 0, 1], roll_deg: null, pitch_deg: null },
   buttons: { a: false, b: false, ac: 0, bc: 0 },
-  control: { enabled: false, armed: false, can_enable: false, gate_status: 'DISABLED', blockers: [],
+  control: { owner: 'NONE', enabled: false, armed: false, can_enable: false, gate_status: 'DISABLED', blockers: [],
     follow: { version: 'coordinated-angle-v3', reference_quaternion: null, delta_rotation_vector_deg: null } },
   joint_state: { requested: { ...referencePose }, output_target: { ...referencePose }, measured: null },
-  recording: { active: false }, replay: { active: false }, events: [],
+  recording: { active: false }, replay: { active: false }, physical_replay: { phase: 'idle', active: false, known: false, record_id: null, trajectory_id: null, run_id: null, progress: 0, elapsed_ms: 0, duration_ms: 0, source_duration_ms: 0, reason: null, can_preflight: false, can_upload: false, can_start: false, blockers: [] }, events: [],
 })
-test('live telemetry requires V5 and rejects old or incomplete quaternion diagnostics', () => {
+test('live telemetry requires V6 and rejects old or incomplete quaternion diagnostics', () => {
   assert.equal(validFrame(liveFrame()), true)
   for (const change of [
     (f) => { f.schema_version = 3 },
     (f) => { f.schema_version = 4 },
+    (f) => { f.schema_version = 5 },
     (f) => { delete f.imu.gyro_dps },
     (f) => { f.imu.accel_g = [0, 1] },
     (f) => { f.imu.quaternion = [0, 0, 0, 0] },
@@ -196,7 +197,7 @@ test('disconnected telemetry uses explicit null diagnostics and no fabricated re
 const poweredFrame = () => {
   const value = liveFrame()
   value.input.kind = 'esp_now'
-  value.executor = { kind: 'robot_powered', connected: true, output_locked: false, boot_id: 'robot-boot', protocol_version: 3, profile_hash: 'sha256:' + 'a'.repeat(64) }
+  value.executor = { kind: 'robot_powered', connected: true, output_locked: false, boot_id: 'robot-boot', protocol_version: 4, profile_hash: 'sha256:' + 'a'.repeat(64) }
   value.output = { profile_hash: 'sha256:' + 'a'.repeat(64), stage: 'holding', pwm_ticks: [330, 211, 215, 232], last_write_ms: 100, write_errors: 0, pwm_enabled: true, committed: true, trial_limits_deg: [[-45, 45], [20, 60], [20, 60]], max_velocity_deg_s: 15, max_acceleration_deg_s2: 30, power_confirmed: true, prepared: true, diagnostic_active: false }
   value.config_id = value.output.profile_hash
   value.control.follow.deadzone_deg = 5
@@ -258,11 +259,11 @@ test('powered management binds current board and config without granting a lease
   assert.throws(() => poweredBinding(state, null))
   assert.throws(() => poweredBinding(liveFrame(), null))
 })
-test('physical history viewer requires stop and disconnect, and labels never claim measured position', () => {
+test('physical history inspection remains passive while connected or controlling, with honest output labels', () => {
   const state = poweredFrame()
-  assert.equal(canViewHistory(state), false)
+  assert.equal(canViewHistory(state), true)
   state.executor.connected = false; state.control.enabled = true
-  assert.equal(canViewHistory(state), false)
+  assert.equal(canViewHistory(state), true)
   state.control.enabled = false
   assert.equal(canViewHistory(state), true)
   assert.equal(canViewHistory(liveFrame()), true)

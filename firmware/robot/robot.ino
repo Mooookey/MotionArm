@@ -24,7 +24,7 @@
 // Default image permanently locks PWM. The explicit powered-trial build starts
 // locked too; only a boot/profile/session-bound operator command can enable it.
 namespace {
-constexpr unsigned kVersion = MOTIONARM_POWERED_TRIAL ? 3 : 2;
+constexpr unsigned kVersion = MOTIONARM_POWERED_TRIAL ? 4 : 2;
 constexpr uint8_t kPca = 0x40;
 constexpr uint8_t kPrescale = 121;
 constexpr uint32_t kManagerTimeoutMs = 300;
@@ -33,6 +33,7 @@ robot::Controller controller;
 robot::ManagementOutbox managementResponses;
 #if MOTIONARM_POWERED_TRIAL
 robot::PoweredOutput output(kPoweredTrialProfile);
+robot::RobotReplay replay;
 #endif
 struct Received { motionarm::Frame frame; uint32_t arrived; int rssi; };
 QueueHandle_t mailbox = nullptr;
@@ -72,6 +73,7 @@ bool lockedPcaReadable() {
 }
 #if MOTIONARM_POWERED_TRIAL
 struct PcaTransport final : robot::OutputTransport {
+  uint32_t afterWriteMs(uint32_t)const override{return millis();}
   bool writeTicks(const uint16_t *ticks) override {
     // CH12..15 are contiguous: a single auto-increment transaction commits all
     // four channels at STOP (MODE2 OCH=0). Partial/failing I2C remains unknown.
@@ -131,6 +133,8 @@ void ack(uint32_t seq, const char *kind, const char *error = nullptr) {
 void stop(const char *reason, uint32_t now) {
   managerActive = false;
 #if MOTIONARM_POWERED_TRIAL
+  replay.heartbeat(managerAt);
+  replay.cancel(reason,now,!strcmp(reason,"PCA_OUTPUT_UNKNOWN"));
   output.prepared=false;
   if(output.committed) {
     memcpy(controller.qOut,output.target,sizeof(controller.qOut));controller.openOut=output.opening;
@@ -218,8 +222,9 @@ void dispatch(const cJSON *root, uint32_t now) {
       "{\"v\":%u,\"type\":\"hello_ack\",\"seq\":%lu,\"role\":\"robot\",\"protocol_version\":%u,"
 #if MOTIONARM_POWERED_TRIAL
       "\"boot_id\":\"%s\",\"session_id\":\"%s\",\"mac\":\"%s\",\"mode\":\"robot_powered\","
-      "\"output_locked\":%s,\"fw_version\":\"3.0.0-powered-trial\",\"calibration_id\":\"%s\",\"profile_hash\":\"%s\",\"baud\":230400}",
-      kVersion,(unsigned long)seq,kVersion,bootId,sessionId,mac,boolean(output.locked()),kPoweredTrialProfile.hash,kPoweredTrialProfile.hash);
+      "\"output_locked\":%s,\"fw_version\":\"4.0.0-replay\",\"profile_hash\":\"%s\",\"baud\":230400,"
+      "\"replay_version\":1,\"max_replay_bytes\":16384,\"max_replay_knots\":512,\"max_replay_events\":128,\"chunk_bytes\":96,\"free_heap_bytes\":%lu}",
+      kVersion,(unsigned long)seq,kVersion,bootId,sessionId,mac,boolean(output.locked()),kPoweredTrialProfile.hash,(unsigned long)ESP.getFreeHeap());
 #else
       "\"boot_id\":\"%s\",\"session_id\":\"%s\",\"mac\":\"%s\",\"mode\":\"robot_no_power\","
       "\"output_locked\":true,\"fw_version\":\"2.0.0-no-power\",\"calibration_id\":null}",
@@ -251,10 +256,41 @@ void dispatch(const cJSON *root, uint32_t now) {
     managerAt = now; return; // Periodic heartbeats are not queued RPCs; status confirms the lease.
   }
 #if MOTIONARM_POWERED_TRIAL
+  if(!strcmp(kind,"replay_chunk")) {
+    const char *trajectory=string(root,"trajectory_id"),*encoded=string(root,"data");uint32_t index=0,checksum=0;
+    uint8_t bytes[robot::replayChunkBytes];const size_t count=encoded?strlen(encoded)/2:0;
+    const char *error=nullptr;
+    if(!integer(root,"index",index)||!integer(root,"crc16",checksum)||checksum>65535||!encoded||
+        count==0||count>sizeof(bytes)||!robot::decodeHex(encoded,bytes,count))error="REPLAY_CHUNK_INVALID";
+    else if(!managerActive||!output.prepared)error="PREPARE_REQUIRED";
+    else error=replay.upload.chunk(trajectory,index,bytes,count,uint16_t(checksum));
+    char line[kLineLimit+1];
+    const int n=snprintf(line,sizeof(line),"{\"v\":4,\"type\":\"chunk_ack\",\"seq\":%lu,\"boot_id\":\"%s\","
+      "\"trajectory_id\":\"%s\",\"index\":%lu,\"next_index\":%lu,\"ok\":%s,\"error\":%s%s%s}",
+      (unsigned long)seq,bootId,robot::hexId(trajectory)?trajectory:"",(unsigned long)index,
+      (unsigned long)replay.upload.nextChunk,boolean(!error),error?"\"":"",error?error:"null",error?"\"":"");
+    if(n>0&&n<=int(kLineLimit))queueResponse(line,size_t(n));return;
+  }
+  if(!strcmp(kind,"replay_begin")||!strcmp(kind,"replay_commit")||!strcmp(kind,"replay_start")) {
+    uint32_t fingerprint=0;if(boundRequest(root,seq,kind,fingerprint)!=0)return;
+    const char *error=nullptr;const char *trajectory=string(root,"trajectory_id");
+    if(!managerActive||!output.prepared||uint32_t(now-managerAt)>=kManagerTimeoutMs)error="PREPARE_REQUIRED";
+    else if(!pcaReady||!wirelessReady||!controller.valid(now))error="HARDWARE_OR_INPUT_NOT_READY";
+    else if(controller.enabled||controller.armed||controller.diagnosticActive||replay.active())error="REPLAY_BUSY";
+    else if(!strcmp(kind,"replay_begin")) {
+      uint32_t bytes;if(!integer(root,"bytes",bytes))error="REPLAY_LENGTH";
+      else error=replay.begin(trajectory,bytes,string(root,"sha256"));
+    } else if(!strcmp(kind,"replay_commit"))error=replay.commit(trajectory,kPoweredTrialProfile);
+    else error=replay.start(trajectory,string(root,"run_id"),controller,output,now,managerAt);
+    rememberRequest(root,fingerprint,error);ack(seq,kind,error);return;
+  }
   if(!strcmp(kind,"prepare") || !strcmp(kind,"enable_output") || !strcmp(kind,"test_joint") ||
       !strcmp(kind,"disable_output") || !strcmp(kind,"init")) {
     uint32_t hash=0;if(boundRequest(root,seq,kind,hash)!=0)return;
     const char *error=nullptr;
+    if(replay.active() || ((replay.upload.uploading||replay.upload.ready)&&(!strcmp(kind,"init")||!strcmp(kind,"test_joint")))) {
+      rememberRequest(root,hash,"REPLAY_BUSY");ack(seq,kind,"REPLAY_BUSY");return;
+    }
     if(!strcmp(kind,"disable_output")) {
       if(!confirmed(root,"supported"))error="SUPPORT_CONFIRMATION_REQUIRED";
       else if(output.stage!=robot::PoweredOutput::Stage::Unknown && (controller.enabled || controller.diagnosticActive || controller.openReq<1 || controller.openOut<1))error="STOP_AND_OPEN_FIRST";
@@ -336,11 +372,11 @@ void readSerial() {
 }
 void telemetry(uint32_t now) {
   if(!managementResponses.empty()){++telemetryDrops;return;}
-  robot::TelemetryBatch batch;
+  static robot::TelemetryBatch batch; // Keep bounded snapshot storage off the 8KB loop stack.
   batch.format(controller, now, bootId, ++snapshotId, statusSeq, mac, pcaReady,
     managerActive, receivedPackets, rejectedPackets.load(std::memory_order_relaxed), telemetryDrops, serialErrors
 #if MOTIONARM_POWERED_TRIAL
-    , &output
+    , &output, &replay
 #endif
     );
   if (!batch.valid || Serial.availableForWrite() < int(batch.length + 512)) { ++telemetryDrops; return; }
@@ -383,45 +419,69 @@ void setup() {
   if (!wirelessReady) controller.setFault("WIRELESS_INIT_OR_IDENTITY", millis());
 }
 void loop() {
-  uint32_t now = millis();
-  if (managerActive && uint32_t(now - managerAt) >= kManagerTimeoutMs) stop("MANAGER_TIMEOUT", now);
+  uint32_t now=millis();
+  if(managerActive&&uint32_t(now-managerAt)>=kManagerTimeoutMs)stop("MANAGER_TIMEOUT",now);
 #if MOTIONARM_POWERED_TRIAL
   const bool hadControl=controller.enabled||controller.diagnosticActive;
-  const uint32_t wearableBoot=controller.haveInput?controller.input.boot:0;
   float previous[3];memcpy(previous,controller.qOut,sizeof(previous));const float previousOpen=controller.openOut;
 #endif
-  controller.tick(now
+  Received packet{};
+  if(mailbox&&xQueueReceive(mailbox,&packet,0)==pdTRUE) {
+    // The callback may run after the loop's first millis(); never pass an older
+    // now than the mailbox arrival timestamp into age/freshness calculations.
+    now=millis();
+#if MOTIONARM_POWERED_TRIAL
+    const bool oldValid=controller.valid(now);
+    const uint32_t oldBoot=controller.haveInput?controller.input.boot:0;
+#endif
+    ++receivedPackets;controller.receive(packet.frame,packet.arrived,now);
+#if MOTIONARM_POWERED_TRIAL
+    if(managerActive&&(!controller.valid(now)||(oldBoot&&oldBoot!=controller.input.boot)||
+        (replay.active()&&!oldValid)||(hadControl&&!controller.enabled&&!controller.diagnosticActive&&strcmp(controller.reason,"DIAGNOSTIC_COMPLETE"))))
+      stop(controller.valid(now)?controller.reason:"INPUT_INVALID",now);
+#endif
+  }
+  now=millis();controller.tick(now
 #if MOTIONARM_POWERED_TRIAL
     ,output.enabled()
 #endif
     );
-  Received packet{};
-  if (mailbox && xQueueReceive(mailbox, &packet, 0) == pdTRUE) {
-    ++receivedPackets; controller.receive(packet.frame, packet.arrived, now);
-  }
 #if MOTIONARM_POWERED_TRIAL
-  if(managerActive && (!controller.valid(now) || (wearableBoot && wearableBoot!=controller.input.boot) ||
-      (hadControl && !controller.enabled && !controller.diagnosticActive && strcmp(controller.reason,"DIAGNOSTIC_COMPLETE"))))
-    stop(controller.valid(now)?controller.reason:"INPUT_INVALID",now);
+  if(managerActive&&!controller.valid(now))stop("INPUT_TIMEOUT",now);
 #endif
-  flushManagementResponses();readSerial();flushManagementResponses();now = millis();
+  flushManagementResponses();readSerial();flushManagementResponses();now=millis();
+  if(managerActive&&uint32_t(now-managerAt)>=kManagerTimeoutMs)stop("MANAGER_TIMEOUT",now);
 #if MOTIONARM_POWERED_TRIAL
-  if(managerActive && !controller.valid(now))
-    stop(controller.valid(now)?controller.reason:"INPUT_INVALID",now);
+  if(managerActive&&!controller.valid(now))stop("INPUT_TIMEOUT",now);
+  replay.heartbeat(managerAt);
+  if(const char *error=replay.safety(controller,output,now,managerActive))stop(error,now);
+  replay.events(now,controller);
+  if(const char *error=replay.plan(now,kPoweredTrialProfile))stop(error,now);
+  if(replay.hasCandidate()) {
+    memcpy(controller.qReq,replay.candidateQ,sizeof(controller.qReq));
+    memcpy(controller.qOut,replay.candidateQ,sizeof(controller.qOut));
+    memcpy(controller.velocity,replay.candidateV,sizeof(controller.velocity));
+  }
+  bool committed=false;
   if(output.enabled()) {
-    if(!output.submit(pcaBus,controller.qOut,controller.openOut,now)) {
+    if(!output.submit(pcaBus,controller.qOut,controller.openOut,now,replay.hasCandidate())) {
       memcpy(controller.qOut,output.target,sizeof(controller.qOut));controller.openOut=output.opening;
       stop("PCA_OUTPUT_UNKNOWN",now);controller.setFault("PCA_OUTPUT_UNKNOWN",now);pcaReady=false;
+    } else {
+      committed=true;now=millis();
+      if(const char *error=replay.accepted(now,controller,kPoweredTrialProfile))stop(error,now);
     }
   } else {
-    // No speculative progress is presented as committed output while disabled
-    // or after I2C uncertainty. Timers/request-open still run locally.
     memcpy(controller.qOut,previous,sizeof(previous));controller.openOut=previousOpen;
   }
 #endif
-  static uint32_t lastHealth = now, lastReport = now;
-  if (uint32_t(now - lastHealth) >= 500) {
-    lastHealth = now;
+  static uint32_t lastHealth=now,lastReport=now;
+  if(uint32_t(now-lastHealth)>=500
+#if MOTIONARM_POWERED_TRIAL
+      && replay.nextDelay(now)>10
+#endif
+      ) {
+    lastHealth=now;
 #if MOTIONARM_POWERED_TRIAL
     if(output.stage!=robot::PoweredOutput::Stage::Unknown) {
       if(!(output.enabled()?poweredPcaReadable():lockedPcaReadable())) {
@@ -429,13 +489,16 @@ void loop() {
       } else pcaReady=true;
     }
 #else
-    if (!lockedPcaReadable()) {
-      pcaReady = false; stop("PCA_LOCK_OR_I2C_FAULT", now); controller.setFault("PCA_LOCK_OR_I2C_FAULT", now);
-      initializeLockedPca(); // Retry FULL_OFF only; never restores authority.
-    } else pcaReady = true;
+    if(!lockedPcaReadable()) {
+      pcaReady=false;stop("PCA_LOCK_OR_I2C_FAULT",now);controller.setFault("PCA_LOCK_OR_I2C_FAULT",now);
+      initializeLockedPca();
+    } else pcaReady=true;
 #endif
   }
+#if MOTIONARM_POWERED_TRIAL
+  replay.released(now,controller,output,pcaReady,committed);
+#endif
   flushManagementResponses();emitEvents();
-  if (uint32_t(now - lastReport) >= 200) { lastReport = now; telemetry(now); }
+  if(uint32_t(now-lastReport)>=200){lastReport=now;telemetry(now);}
   delay(1);
 }

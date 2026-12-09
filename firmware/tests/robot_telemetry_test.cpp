@@ -37,14 +37,20 @@ int main() {
   out.stage=robot::PoweredOutput::Stage::Holding;out.lastWriteMs=out.writeErrors=UINT32_MAX;
   for(auto &v:out.ticks)v=4095;
   robot::TelemetryBatch powered;
+  robot::RobotReplay replay;replay.phase=robot::RobotReplay::Phase::Fault;
+  std::strcpy(replay.trajectory,"ffffffffffffffffffffffffffffffff");std::strcpy(replay.run,replay.trajectory);
+  replay.reason="REPLAY_DISCRETE_ACCELERATION";replay.elapsed=replay.duration=replay.node=UINT32_MAX;
+  replay.upload.nextChunk=replay.upload.received=replay.upload.total=UINT32_MAX;replay.haveStop=true;replay.stopMs=UINT32_MAX;
+  replay.haveSample=true;replay.heartbeatMs=replay.calculationMs=replay.commitMs=UINT32_MAX;
   powered.format(c,UINT32_MAX,"r-ffffffff",UINT32_MAX,seq,"C0:CD:D6:D0:9B:54",true,true,
-    UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,&out);
+    UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,&out,&replay);
   std::cerr<<"Powered worst snapshot bytes="<<powered.length<<" valid="<<powered.valid<<"\n";
   assert(powered.valid);assert(powered.length*5+2000<23040);
   assert(std::strstr(powered.data,"\"trial_limits_deg\":[[-45,45],[20,60],[20,60]]"));
   assert(std::strstr(powered.data,"\"max_velocity_deg_s\":15,\"max_acceleration_deg_s2\":30"));
   assert(!std::strstr(powered.data,"[[-3,3],[42,48],[42,48]]"));
   for(const char *start=powered.data;*start;) {
-    const char *end=std::strchr(start,'\n');assert(end);assert(end-start+1<=512);start=end+1;
+    const char *end=std::strchr(start,'\n');assert(end);std::cerr<<"powered line="<<(end-start+1)<<"\n";assert(end-start+1<=512);start=end+1;
   }
+  std::cerr<<"Replay engine bytes="<<sizeof(robot::RobotReplay)<<" staging="<<robot::replayMaxBytes<<" decoded arrays=0\n";
 }
