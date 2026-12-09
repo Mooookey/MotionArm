@@ -1,6 +1,6 @@
 {
   "backend_url": "ws://127.0.0.1:8000/ws/vision",
-  "model_dir": "../../models/MotionArmGestureModel_random_v1",
+  "model_dir": "../../models/MotionArmGestureModel_v3",
   "class_to_index": {
     "open": 0,
     "closed": 1

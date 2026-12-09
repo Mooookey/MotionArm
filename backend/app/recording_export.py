@@ -17,8 +17,8 @@ def recording_csv(record):
     targets = [f"{kind}_{key}" for kind in ("requested", "output")
                for key in (*POSE_KEYS, "gripper_open_ratio")]
     common = ["t_ms", "source", "executor", "angle_convention", *targets]
-    modern = metadata.get("schema_version") in (3, 4, 5)
-    powered = metadata.get("schema_version") == 5
+    modern = metadata.get("schema_version") in (3, 4, 5, 6)
+    powered = metadata.get("schema_version") in (5, 6)
     if modern:
         writer.writerow([*common, "controller_version", "attitude_representation", "mounting_profile",
                          "roll_deg", "pitch_deg", *[f"q_{a}" for a in "wxyz"],

@@ -9,7 +9,7 @@ export const visionStatusLabels: Record<string, string> = {
 export function canChangeGripperSource(state: Telemetry | null, fresh: boolean, history = false): boolean {
   const g = state?.gripper
   return !!state && fresh && !history && !state.control.enabled && !state.control.armed &&
-    !state.vision?.enabled && !state.recording.active && !state.replay.active && !!g &&
+    !state.vision?.enabled && !state.physical_replay?.active && !state.recording.active && !state.replay.active && !!g &&
     g.state === 'OPEN_READY' && g.requested_open_ratio >= 0.999 &&
     g.output_open_ratio !== null && g.output_open_ratio >= 0.999
 }
@@ -27,7 +27,7 @@ export function cvEnableBlockers(state: Telemetry | null, fresh: boolean, histor
   if (!v.fresh) reasons.push('识别窗口没有新结果：点击本页「打开摄像头识别」，等待画面及识别数据。')
   if (state.control.fault) reasons.push(`执行端故障：${state.control.fault}，先恢复硬件状态。`)
   if (!state.control.enabled) reasons.push('尚未初始化成功：先「准备当前执行端」，放稳 IMU 并松开 A/B，再点「直接初始化并观察」。')
-  if (state.replay.active) reasons.push('先停止回放。')
+  if (state.replay.active || state.physical_replay?.active) reasons.push('先停止回放。')
   if (!managed) reasons.push('本页面没有管理会话：重新点「准备当前执行端」，然后初始化；操作期间不要刷新页面。')
   return reasons
 }

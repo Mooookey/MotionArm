@@ -17,10 +17,13 @@ class ModelAdapter:
         self.device = device
         self.model_dir = Path(model_dir).resolve()
         config = json.loads((self.model_dir / 'model_config.json').read_text(encoding='utf-8'))
-        expected_roi = {'type': 'center_square', 'side_fraction_of_min_dimension': .85,
-                        'mirror': False, 'saved_dataset_images_already_cropped': True}
-        if config.get('camera_roi') != expected_roi:
-            raise ValueError('Model ROI does not match the verified unmirrored center-square crop')
+        # Collection location is metadata; runtime always crops the center square.
+        roi = config.get('camera_roi', {})
+        if (roi.get('type') not in ('center_square', 'left_square')
+                or roi.get('side_fraction_of_min_dimension') != .85
+                or roi.get('mirror') is not False
+                or roi.get('saved_dataset_images_already_cropped') is not True):
+            raise ValueError('Model must use an unmirrored 85% square crop')
         if (set(class_to_index) != {'open', 'closed'}
                 or sorted(class_to_index.values()) != [0, 1]
                 or config.get('class_to_index') != class_to_index):

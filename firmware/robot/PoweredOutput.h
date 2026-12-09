@@ -27,6 +27,7 @@ struct TrialProfile {
 struct OutputTransport {
   virtual bool writeTicks(const uint16_t *ticks) = 0; // order base, shoulder, elbow, gripper
   virtual bool fullOff() = 0;
+  virtual uint32_t afterWriteMs(uint32_t fallback)const { return fallback; }
   virtual ~OutputTransport() = default;
 };
 class PoweredOutput {
@@ -72,20 +73,21 @@ class PoweredOutput {
     uint16_t values[4]; if (!quantize(profile.startup,1,values)) return false;
     if (!bus.writeTicks(values)) { fail();return false; }
     std::memcpy(ticks,values,sizeof(ticks));std::memcpy(target,profile.startup,sizeof(target));
-    opening=1;lastWriteMs=now;committed=true;powerConfirmed=true;stage=Stage::Holding;return true;
+    opening=1;lastWriteMs=bus.afterWriteMs(now);committed=true;powerConfirmed=true;stage=Stage::Holding;return true;
   }
-  bool submit(OutputTransport &bus, const float *q, float open, uint32_t now) {
+  bool submit(OutputTransport &bus, const float *q, float open, uint32_t now, bool forceWrite=false) {
     if (!enabled()) return false;
     uint16_t values[4];if(!quantize(q,open,values)){fail();return false;}
     // Software targets advance only after successful transport (or identical quantized PWM).
-    if (std::memcmp(values,ticks,sizeof(ticks)) && !bus.writeTicks(values)) {fail();return false;}
-    if (std::memcmp(values,ticks,sizeof(ticks))) lastWriteMs=now;
+    const bool write=forceWrite || std::memcmp(values,ticks,sizeof(ticks));
+    if (write && !bus.writeTicks(values)) {fail();return false;}
+    if (write) lastWriteMs=bus.afterWriteMs(now);
     std::memcpy(ticks,values,sizeof(ticks));std::memcpy(target,q,sizeof(target));opening=open;return true;
   }
   bool disable(OutputTransport &bus, bool supported, uint32_t now) {
     if(!supported)return false;
     if(!bus.fullOff()){fail();return false;}
-    stage=Stage::Disabled;prepared=false;powerConfirmed=false;lastWriteMs=now;return true;
+    stage=Stage::Disabled;prepared=false;powerConfirmed=false;lastWriteMs=bus.afterWriteMs(now);return true;
   }
   void fail() { ++writeErrors;stage=Stage::Unknown;prepared=false; }
 };

@@ -4,11 +4,12 @@
 
 # MotionArm：真实IMU与实体执行端
 
-当前工作为 [小范围空载实体联调](docs/18_Powered_Empty_Trial.md)。保留无动力构建的永久输出锁；有动力构建需明确选择，启动仍为FULL_OFF。烧录、连接或软件检查不授权通电；首次使能前必须托住、对齐启动姿态并取得现场确认。本阶段不进行实体回放或带载抓放。
+当前工作在 [空载实体联调成果](docs/18_Powered_Empty_Trial.md) 上接入 [实体单次回放](docs/19_Physical_Replay.md)。首版只支持当前配置匹配的完整实体录制，三轴和夹爪一起回放，1倍速单次、显式开始和停止；限速优先，允许延长执行时间。保留无动力构建的永久输出锁；有动力构建启动仍为FULL_OFF。烧录、上传或软件检查不授权通电；首次使能前必须托住、对齐启动姿态并取得现场确认。不进行带载抓放。
 
-主链路：MPU6050 → wearable ESP32 → ESP-NOW v2 → robot本地控制与保护 → 软件输出目标 → PCA9685。USB用于开发、管理、有界单轴检查和Web遥测，不转发实时姿态目标。
+实时跟随主链路：MPU6050 → wearable ESP32 → ESP-NOW v2 → robot本地控制与保护 → 软件输出目标 → PCA9685。实体回放整包通过USB管理链路上传、验证后由robot本地执行；不通过电脑实时逐点转发。回放期间腕端保持在线，仅负责停机，A/B任一新点击或无线失效都停止回放并请求开爪。
 
 - [本机启动](docs/Local_Quickstart.md) · [有动力空载流程与待测项](docs/18_Powered_Empty_Trial.md)
+- [实体回放协议、步骤与验收边界](docs/19_Physical_Replay.md)
 - [完整控制语义和阶段边界](docs/17_No_Power_Executor.md)
 - [无线及USB协议](docs/03_Communication_Protocol.md)
 - [虚拟控制台及既有实测记录](docs/16_Virtual_Console.md)
@@ -25,3 +26,5 @@
 ## 随仓库下载的手势模型
 
 当前模型与真实权重位于 [`models/MotionArmGestureModel_random_v1`](models/MotionArmGestureModel_random_v1/README.md)，拉取本分支即可获得。队员配置和网页摄像头启动见 [`vision/README.md`](vision/README.md)。
+
+> 最新交付说明：[V3 模型与实体回放最终集成](docs/21_Final_V3_Integration.md)。历史测试记录保留原版本含义。

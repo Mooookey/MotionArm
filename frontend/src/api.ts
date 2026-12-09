@@ -1,7 +1,7 @@
-export async function request<T>(path: string, payload?: Record<string, unknown>, method?: 'POST' | 'PATCH'): Promise<T> {
+export async function request<T>(path: string, payload?: Record<string, unknown>, options?: { timeoutMs?: number } | 'POST' | 'PATCH'): Promise<T> {
   const response = await fetch(path, {
-    method: method ?? (payload ? 'POST' : 'GET'),
-    signal: AbortSignal.timeout(5000),
+    method: typeof options === 'string' ? options : payload ? 'POST' : 'GET',
+    signal: AbortSignal.timeout((typeof options === 'object' ? options.timeoutMs : undefined) ?? 5000),
     ...(payload
       ? {
           headers: { 'Content-Type': 'application/json' },

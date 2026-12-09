@@ -19,7 +19,7 @@ const enableAllowed = computed(() => !locked.value && !stopping.value && !vision
 const status = computed(() => !props.fresh ? '等待服务新鲜遥测' : !vision.value ? '当前服务未提供 CV 通道' : visionStatusLabels[vision.value.status])
 const defaults: VisionParameters = { tau_ms: 150, threshold: .85, confirm_ms: 800, min_samples: 8, max_gap_ms: 250, fresh_ms: 1000 }
 const parameters = ref<VisionParameters>({ ...defaults })
-const configAllowed = computed(() => !locked.value && !!vision.value && !vision.value.enabled && !props.state?.recording.active && !props.state?.replay.active)
+const configAllowed = computed(() => !locked.value && !!vision.value && !vision.value.enabled && !props.state?.recording.active && !props.state?.replay.active && !props.state?.physical_replay?.active)
 watch(() => vision.value?.source, (s) => { if (s) selectedSource.value = s }, { immediate: true })
 watch(() => JSON.stringify(vision.value?.parameters), () => { if (vision.value?.parameters) parameters.value = { ...vision.value.parameters } }, { immediate: true })
 const pct = (v: number | undefined) => v == null ? '—' : `${(v * 100).toFixed(1)}%`

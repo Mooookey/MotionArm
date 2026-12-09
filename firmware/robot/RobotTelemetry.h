@@ -4,11 +4,12 @@
 #include <cstring>
 #include "RobotController.h"
 #include "PoweredOutput.h"
+#include "RobotReplay.h"
 
 namespace robot {
 // Whole snapshots are admitted atomically to UART. Shared with host tests.
 struct TelemetryBatch {
-  static constexpr size_t budget = 3072; // v3/230400; v2 retains its original five parts.
+  static constexpr size_t budget = 3584; // v4/230400; v2 retains its original five parts.
   char data[budget + 1]{};
   size_t length = 0;
   bool valid = true;
@@ -25,7 +26,7 @@ struct TelemetryBatch {
     const int n = snprintf(line, sizeof(line),
       "{\"v\":%u,\"type\":\"%s\",\"seq\":%lu,\"boot_id\":\"%s\",\"snapshot_id\":%lu,\"t_ms\":%lu,%s}\n",
       version, type, (unsigned long)++*sequence, boot, (unsigned long)snapshot, (unsigned long)now, fields);
-    if (n < 0 || n > 512 || length + n > budget) { valid = false; return; }
+    if (n < 0 || n > 512 || length + n > (version==2?2048:budget)) { valid = false; return; }
     memcpy(data + length, line, n); length += n; data[length] = 0;
   }
   static void vector(char *out, size_t size, const float *v, unsigned count, bool present) {
@@ -36,8 +37,9 @@ struct TelemetryBatch {
   void format(const Controller &c, uint32_t timestamp, const char *bootId, uint32_t id,
       uint32_t &seq, const char *mac, bool pca, bool manager,
       uint32_t received, uint32_t rejected, uint32_t droppedTelemetry, uint32_t serialErrors,
-      const PoweredOutput *output = nullptr) {
-    version=output?3:2;
+      const PoweredOutput *output = nullptr,const RobotReplay *replay=nullptr) {
+    length=0;valid=true;data[0]=0;
+    version=output?4:2;
     boot = bootId; snapshot = id; now = timestamp; sequence = &seq;
     char ref[64], rotation[64], q[64], gyro[64], accel[64];
     vector(ref, sizeof(ref), c.reference, 4, c.hasReference);
@@ -47,7 +49,7 @@ struct TelemetryBatch {
     vector(accel, sizeof(accel), c.input.accelG, 3, true);
     append("control", "\"enabled\":%s,\"armed\":%s,\"owner\":\"%s\",\"reference_quaternion\":%s,"
       "\"delta_rotation_vector_deg\":%s,\"angle_ambiguous\":%s,\"can_enable\":%s,\"fault\":%s%s%s,\"reason\":\"%s\"",
-      jsonBool(c.enabled), jsonBool(c.armed), c.enabled ? "WEARABLE" : "NONE", ref, rotation, jsonBool(c.ambiguous),
+      jsonBool(c.enabled), jsonBool(c.armed), replay&&replay->active()?"REPLAY":c.enabled ? "WEARABLE" : "NONE", ref, rotation, jsonBool(c.ambiguous),
       jsonBool(pca && !c.enabled && c.canEnableInput(now)), c.fault ? "\"" : "", c.fault ? c.fault : "null", c.fault ? "\"" : "", c.reason);
     const auto &f = c.input;
     append("imu", "\"wearable_boot\":%lu,\"wearable_seq\":%lu,\"ms\":%lu,\"age_ms\":%lu,\"who\":%u,\"valid\":%u,"
@@ -58,9 +60,14 @@ struct TelemetryBatch {
       q, gyro, accel, unsigned(bool(f.flags & motionarm::buttonA)), unsigned(bool(f.flags & motionarm::buttonB)),
       (unsigned long)f.ac, (unsigned long)f.bc, f.normG, f.tempC, (unsigned long)f.errors,
       unsigned(f.rejection), (unsigned long)f.rejected);
-    append("targets", "\"requested\":{\"base_yaw_deg\":%.3f,\"shoulder_down_deg\":%.3f,\"elbow_down_deg\":%.3f,\"gripper_open_ratio\":%.3f},"
+    const char *targetsFormat=output?
+      "\"requested\":{\"base_yaw_deg\":%.6f,\"shoulder_down_deg\":%.6f,\"elbow_down_deg\":%.6f,\"gripper_open_ratio\":%.3f},"
+      "\"output_target\":{\"base_yaw_deg\":%.6f,\"shoulder_down_deg\":%.6f,\"elbow_down_deg\":%.6f,\"gripper_open_ratio\":%.3f},"
+      "\"measured\":null,\"velocity_deg_s\":[%.6f,%.6f,%.6f],\"limits\":[%s,%s,%s]":
+      "\"requested\":{\"base_yaw_deg\":%.3f,\"shoulder_down_deg\":%.3f,\"elbow_down_deg\":%.3f,\"gripper_open_ratio\":%.3f},"
       "\"output_target\":{\"base_yaw_deg\":%.3f,\"shoulder_down_deg\":%.3f,\"elbow_down_deg\":%.3f,\"gripper_open_ratio\":%.3f},"
-      "\"measured\":null,\"velocity_deg_s\":[%.3f,%.3f,%.3f],\"limits\":[%s,%s,%s]",
+      "\"measured\":null,\"velocity_deg_s\":[%.3f,%.3f,%.3f],\"limits\":[%s,%s,%s]";
+    append("targets",targetsFormat,
       c.qReq[0], c.qReq[1], c.qReq[2], c.openReq, c.qOut[0], c.qOut[1], c.qOut[2], c.openOut,
       c.velocity[0], c.velocity[1], c.velocity[2], jsonBool(c.qOut[0] <= c.low[0] || c.qOut[0] >= c.high[0]),
       jsonBool(c.qOut[1] <= c.low[1] || c.qOut[1] >= c.high[1]), jsonBool(c.qOut[2] <= c.low[2] || c.qOut[2] >= c.high[2]));
@@ -96,6 +103,20 @@ struct TelemetryBatch {
         output->profile.low[2],output->profile.high[2],output->profile.speed,output->profile.acceleration,
         jsonBool(output->powerConfirmed),
         jsonBool(output->prepared),jsonBool(c.diagnosticActive));
+      char trajectory[36]="null",run[36]="null",stop[16]="null",calculated[16]="null",committed[16]="null";
+      if(replay&&replay->trajectory[0])snprintf(trajectory,sizeof(trajectory),"\"%s\"",replay->trajectory);
+      if(replay&&replay->run[0])snprintf(run,sizeof(run),"\"%s\"",replay->run);
+      if(replay&&replay->haveStop)snprintf(stop,sizeof(stop),"%lu",(unsigned long)replay->stopMs);
+      if(replay&&replay->haveSample){snprintf(calculated,sizeof(calculated),"%lu",(unsigned long)replay->calculationMs);
+        snprintf(committed,sizeof(committed),"%lu",(unsigned long)replay->commitMs);}
+      const char *why=replay?replay->reason:nullptr;
+      append("replay","\"phase\":\"%s\",\"trajectory_id\":%s,\"run_id\":%s,\"elapsed_ms\":%lu,\"duration_ms\":%lu,"
+        "\"node\":%lu,\"next_chunk\":%lu,\"bytes\":%lu,\"total\":%lu,\"reason\":%s%s%s,\"hb_ms\":%lu,\"stop_ms\":%s,\"calc_ms\":%s,\"commit_ms\":%s",
+        replay?replay->phaseName():"idle",trajectory,run,(unsigned long)(replay?replay->elapsed:0),
+        (unsigned long)(replay?replay->duration:0),(unsigned long)(replay?replay->node:0),
+        (unsigned long)(replay?replay->upload.nextChunk:0),(unsigned long)(replay?replay->upload.received:0),
+        (unsigned long)(replay?replay->upload.total:0),why?"\"":"",why?why:"null",why?"\"":"",
+        (unsigned long)(replay?replay->heartbeatMs:0),stop,calculated,committed);
     }
   }
 };

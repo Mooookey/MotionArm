@@ -83,7 +83,7 @@ export interface PoweredOutput {
 }
 export interface AxisAcceptance { axis: string; passed: boolean; note: string; [key: string]: unknown }
 export interface Telemetry {
-  schema_version: 5
+  schema_version: 6
   source: 'wearable'
   config_id?: string
   server_time_ms: number
@@ -118,6 +118,7 @@ export interface Telemetry {
   }
   recording: { active: boolean; record_id: string | null; frames: number }
   replay: { active: boolean; record_id: string | null; progress: number; geometry?: Geometry }
+  physical_replay: PhysicalReplayState
   events: Array<{ time_ms: number; code: string; message: string }>
 }
 export interface GripperState {
@@ -173,4 +174,29 @@ export interface VisionState {
   candidate: Gesture | null; confirmed: Gesture | null
   progress: number; sample_seq: number | null; state_id: number; generation: number
   parameters: VisionParameters
+}
+
+export type PhysicalReplayPhase = 'idle' | 'uploading' | 'ready' | 'aligning' | 'running' | 'releasing' | 'completed' | 'aborted' | 'fault'
+export interface PhysicalReplayState {
+  phase: PhysicalReplayPhase; active: boolean; known: boolean
+  record_id: string | null; trajectory_id: string | null; run_id: string | null
+  progress: number; elapsed_ms: number; duration_ms: number; source_duration_ms: number
+  reason: string | null; can_preflight: boolean; can_upload: boolean; can_start: boolean; blockers: string[]
+}
+export interface PhysicalPreflight {
+  ok: boolean; violations: string[]; preflight_id?: string | null
+  record_id?: string; trajectory_id?: string; profile_hash?: string; source_sha256?: string; payload_sha256?: string
+  knot_count?: number; source_knots?: number; event_count?: number
+  source_duration_ms?: number; motion_duration_ms?: number; entry_duration_ms?: number; estimated_duration_ms?: number
+  changes?: string[]
+}
+export interface PhysicalPlan extends PhysicalPreflight {
+  ok: true; preflight_id: string; record_id: string; trajectory_id: string; profile_hash: string
+  source_sha256: string; payload_sha256: string; knot_count: number; source_knots: number; event_count: number
+  source_duration_ms: number; motion_duration_ms: number; entry_duration_ms: number; estimated_duration_ms: number; changes: string[]
+}
+export interface PhysicalRun {
+  run_id: string; record_id: string; trajectory_id: string; profile_hash: string
+  source_sha256: string; payload_sha256: string; status: string; reason: string | null
+  started_ms: number; finished_ms: number | null; events?: Array<Record<string, unknown>>; final_state?: Record<string, unknown> | null
 }

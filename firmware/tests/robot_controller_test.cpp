@@ -143,7 +143,13 @@ void failureAndOrdering() {
   assert(!r.c.receive(reordered,r.now+210,r.now+210));assert(r.c.outOfOrder==1);
   near(float(r.c.ageMs(r.now+210)),210);
   r.c.tick(r.now+250);assert(!r.c.enabled&&!r.c.hasReference&&r.c.openReq==1);
+  assert(!r.c.valid(r.now+0x80000000UL));
+  // Even after a complete millis cycle, old data cannot become fresh again.
+  assert(!r.c.valid(r.now));
+  assert(!r.c.receive(prior,r.now,r.now)&&!r.c.valid(r.now));
+  assert(!r.c.receive(reordered,r.now,r.now)&&!r.c.valid(r.now));
   r.now+=280;r.send();assert(!r.c.enabled);
+  assert(r.c.valid(r.now)&&!r.c.armed&&!r.c.hasReference);
   r.releaseB();r.advance(600);assert(r.c.initialize(r.now));r.a();r.b();
   Frame reboot=r.f;reboot.boot=8;reboot.seq=1;reboot.uptime=1;
   r.now+=40;assert(r.c.receive(reboot,r.now,r.now));assert(!r.c.enabled&&r.c.openReq==1&&r.c.restarts==1);

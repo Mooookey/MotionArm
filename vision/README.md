@@ -13,8 +13,8 @@
 ## 移到另一台电脑
 
 1. 在仓库 `data/vision/` 下建立独立 Python 环境，并安装 `vision/requirements.txt`；不要将推理依赖装进后端环境。
-2. 仓库已包含 `models/MotionArmGestureModel_random_v1/` 运行包及真实权重，拉取当前分支即可获得，无需另行复制模型。
-3. 复制 `vision/config.example.json` 到 `data/vision/client.json`，调整模型路径和摄像头编号。配置里的相对路径以**配置文件所在目录**为基准；示例默认使用仓库 `models/MotionArmGestureModel_random_v1`（配置值为 `../../models/MotionArmGestureModel_random_v1`），日志放在 `logs`。
+2. 仓库已包含 `models/MotionArmGestureModel_v3/` 运行包及真实权重，拉取当前分支即可获得，无需另行复制模型。
+3. 复制 `vision/config.example.json` 到 `data/vision/client.json`，调整模型路径和摄像头编号。配置里的相对路径以**配置文件所在目录**为基准；示例默认使用仓库 `models/MotionArmGestureModel_v3`（配置值为 `../../models/MotionArmGestureModel_v3`），日志放在 `logs`。
 4. 设置环境变量 `MOTIONARM_VISION_PYTHON` 指向推理环境的 `python.exe`，运行 `vision/launch-linked.cmd`。也可直接运行 `python vision/linked_gesture.py --config data/vision/client.json`。
 
 `--camera 1` 可临时覆盖摄像头编号。修改编号后重新启动窗口。`--check-model` 只加载模型和验证预处理，不打开相机、不连接机械臂。
@@ -54,3 +54,5 @@ ROI 与已验证的采集程序一致：画面短边的 85% 中心正方形，**
 
 
 最终采集请求为 1280×720；预览全画面等比例缩小至 960×540，网页按实际比例显示，不裁切填满。预览只取最新帧，目标生产约 30 Hz，浏览器每次获取完成后等待 50 ms；实际帧率由设备决定。延迟读数不是实体到位反馈，800 ms 稳定确认保持不变。完整交接见 `docs/20_CV_Handoff_2026-12-07.md`。
+
+> 最新交付说明：[V3 模型与实体回放最终集成](../docs/21_Final_V3_Integration.md)。历史测试记录保留原版本含义。

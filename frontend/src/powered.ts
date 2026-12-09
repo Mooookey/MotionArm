@@ -25,8 +25,7 @@ export function directObservationRequest(state: Telemetry | null, manager: { man
 }
 
 export function canViewHistory(state: Telemetry | null): boolean {
-  return !state || state.executor.kind === 'virtual' ||
-    (!state.executor.connected && !state.control.enabled)
+  return state === null || ['virtual', 'robot_no_power', 'robot_powered'].includes(state.executor.kind)
 }
 
 /** Recorded ranges remain presentation metadata, independent of today's profile. */

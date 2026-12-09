@@ -99,7 +99,7 @@ class VisionRuntimeMixin:
         if source not in ('CV','B'):
             raise ValueError('夹爪来源应为 CV 或 B')
         ready,enabled,_ = self.vision_gripper()
-        if enabled or not ready or self.records.active or self.replay['active'] or self.vision.enabled:
+        if enabled or not ready or self.records.active or self.replay['active'] or self.physical_runs.uploading or self.physical_runs.starting or self.physical_runs.snapshot()['active'] or self.vision.enabled:
             raise ValueError('先停止控制、CV、录制和回放，并等待软件打开目标到位')
         if self.physical:
             if not self.robot_link or not self.robot_hello or not self.robot_snapshot()['executor']['connected']:
@@ -121,7 +121,7 @@ class VisionRuntimeMixin:
         _,enabled,_ = self.vision_gripper()
         if not self.cv_supported():
             raise ValueError('CV 不支持：请更新 robot 固件或手动选择 B')
-        if not enabled or self.replay['active']:
+        if not enabled or self.replay['active'] or self.physical_runs.uploading or self.physical_runs.starting or self.physical_runs.snapshot()['active']:
             raise ValueError('请先完成原系统连接和初始化')
         if self.vision.enabled:
             raise ValueError('CV 已启用')

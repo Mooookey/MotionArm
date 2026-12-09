@@ -22,6 +22,7 @@ from .protocol import finite_number
 from .virtual import DEFAULT_CONFIG, LIMIT_POLICY, MAPPING_VERSION, MOUNTING, POSE_KEYS, VirtualController, forward_kinematics, pose
 from .wearable import ATTITUDE_REPRESENTATION, FirmwareIncompatible, WearableReader, validate_frame
 from .robot import RobotLink, SnapshotAssembler, wearable_frame, ROBOT_MAC, profile_hash_valid, trial_profile
+from .physical_runtime import PhysicalReplays
 
 ROOT = Path(__file__).resolve().parents[2]
 CONVENTION = "base_yaw_shoulder_down_elbow_relative_down_gripper_open_ratio_v1"
@@ -111,6 +112,8 @@ class VirtualRuntime(VisionRuntimeMixin):
         self.robot_last_output = None
         self.manager_generation = 0
         self.init_vision()
+        self.physical_runs = PhysicalReplays(self, database)
+        self.diagnostics = {"callback_max_delay_ms": 0., "record_append_max_ms": 0., "loop_max_lag_ms": 0.}
 
     @property
     def physical(self):
@@ -213,6 +216,7 @@ class VirtualRuntime(VisionRuntimeMixin):
     def clear_manager(self):
         if hasattr(self, "vision") and self.vision.enabled:
             self.revoke_vision(reason="管理会话已撤销")
+        self.physical_runs.invalidate("MANAGEMENT_SESSION_INVALIDATED")
         self.manager_generation += 1
         self.manager_token = self.manager_at = None
         self.manager_socket = None
@@ -239,11 +243,13 @@ class VirtualRuntime(VisionRuntimeMixin):
             self.robot_link.renew()
 
     def robot_receive(self, message):
+        if message.get("worker_received_ns"):
+            self.diagnostics["callback_max_delay_ms"] = max(self.diagnostics["callback_max_delay_ms"], (time.monotonic_ns()-message["worker_received_ns"])/1e6)
         kind = message["type"]
         if kind == "hello_ack":
             if self.powered and (message.get("profile_hash") != self.trial_hash
                     or message.get("mac", "").upper() != ROBOT_MAC
-                    or message.get("mode") != "robot_powered" or message.get("protocol_version") != 3):
+                    or message.get("mode") != "robot_powered" or message.get("protocol_version") != 4):
                 self.reject_robot("执行端身份、协议或配置哈希不匹配")
                 return
             self.clear_manager()
@@ -258,7 +264,7 @@ class VirtualRuntime(VisionRuntimeMixin):
         elif kind == "snapshot":
             parts = message["parts"]
             try:
-                SnapshotAssembler.validate(parts, self.executor_kind)
+                SnapshotAssembler.validate(parts, self.executor_kind, (self.trial_config, self.trial_hash) if self.powered else None)
             except (ValueError, KeyError, TypeError):
                 self.reject_robot("执行端完整快照校验失败")
                 return
@@ -285,6 +291,7 @@ class VirtualRuntime(VisionRuntimeMixin):
                 self.robot_last_output = deepcopy(parts["output"])
             self.robot_pc_received_ns = time.monotonic_ns()
             self.robot_status, self.robot_detail = "connected", None
+            self.physical_runs.receive(parts)
             if self.manager_token:
                 if parts["health"].get("manager_active"):
                     self.manager_observed = True
@@ -311,6 +318,7 @@ class VirtualRuntime(VisionRuntimeMixin):
         elif kind == "event":
             if not self.robot_hello or message["boot_id"] != self.robot_hello["boot_id"]:
                 return
+            self.physical_runs.event(message)
             marker = (message["boot_id"], message["event_seq"])
             if marker in self.robot_event_ids:
                 return
@@ -364,7 +372,7 @@ class VirtualRuntime(VisionRuntimeMixin):
             raise ValueError("执行端与腕端不能占用同一串口")
         await self.disconnect_robot()
         self.robot_port, self.robot_status = port, "connecting"
-        self.robot_link = RobotLink(self.robot_receive, port, mode=self.executor_kind)
+        self.robot_link = RobotLink(self.robot_receive, port, mode=self.executor_kind, profile=(self.trial_config, self.trial_hash) if self.powered else None)
         self.robot_link.start()
 
     async def disconnect_robot(self):
@@ -384,6 +392,8 @@ class VirtualRuntime(VisionRuntimeMixin):
         if self.records.active or self.replay["active"] or self.snapshot()["control"]["enabled"]:
             raise ValueError("请先停止控制、录制和回放，再切换执行端")
         if kind != self.executor_kind:
+            if self.physical_runs.snapshot()["active"]:
+                raise ValueError("请先明确停止实体回放")
             if self.powered and self.robot_last_output and self.robot_last_output["stage"] in ("holding", "unknown"):
                 raise ValueError("请先托住并明确释放PWM输出，再切换执行端")
             self.clear_manager()
@@ -404,6 +414,8 @@ class VirtualRuntime(VisionRuntimeMixin):
         return {"boot_id": body["boot_id"], "profile_hash": body["profile_hash"]}
 
     async def powered_action(self, action, body):
+        if self.physical_runs.snapshot()["active"]:
+            raise ValueError("请先停止实体上传或回放")
         if action not in ("prepare", "enable_output", "test_joint", "disable_output"):
             raise ValueError("未知有动力管理操作")
         binding = self.powered_binding(body, False)
@@ -487,6 +499,8 @@ class VirtualRuntime(VisionRuntimeMixin):
         return {"ok": True, "acceptance": deepcopy(self.acceptance)}
 
     async def initialize(self, request_id=None, direct_observation=False, note=""):
+        if self.powered and self.physical_runs.raw()[0].get("phase") in ("uploading", "ready", "aligning", "running", "releasing"):
+            raise ValueError("实体回放包已驻留或正在执行，请先明确停止")
         if request_id is None:
             request_id = uuid4().hex
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 64:
@@ -668,7 +682,7 @@ class VirtualRuntime(VisionRuntimeMixin):
                 "attitude_representation": ATTITUDE_REPRESENTATION,
                 "reference_quaternion": deepcopy(self.controller.reference_quaternion),
                 "gyro_range_dps": self.controller.frame["gr"] if self.controller.frame else None,
-                "angle_convention": CONVENTION, "schema_version": 5,
+                "angle_convention": CONVENTION, "schema_version": 6,
                 "gripper_policy": "b_hold_close_cycle_30000ms_including_motion_v2",
                 "label": "虚拟关节目标／估算预览", "measured": None}
         if self.physical:
@@ -723,7 +737,7 @@ class VirtualRuntime(VisionRuntimeMixin):
         elif self.records.active or not c.enabled:
             blockers = enable_blockers or blockers
         return {
-            "schema_version": 5, "event": "telemetry", "server_time_ms": int(time.time() * 1000),
+            "schema_version": 6, "event": "telemetry", "server_time_ms": int(time.time() * 1000),
             "source": "wearable", "read_only": False,
             "input": {"kind": "imu_usb", "status": status, "port": self.port, "boot_id": f.get("boot"),
                       "attitude_representation": ATTITUDE_REPRESENTATION,
@@ -752,6 +766,9 @@ class VirtualRuntime(VisionRuntimeMixin):
                           "frames": self.records.frames},
             "replay": self.replay.copy(), "events": c.events[:], "config_id": c.config_id,
             "gripper": c.gripper_status(), "health": None,
+            "physical_replay": self.physical_runs.snapshot(),
+            "diagnostics": {**self.diagnostics, **self.physical_runs.stats,
+                            "run_log": dict(self.physical_runs.logs.stats), "robot_link": deepcopy(getattr(self.robot_link, "stats", None))},
         }
 
     def robot_snapshot(self):
@@ -827,7 +844,7 @@ class VirtualRuntime(VisionRuntimeMixin):
             blockers = ["请先结束录制"]
         # Last accepted robot state stays identifiable when stale. It is never
         # projected forward by the PC and does not grant a management session.
-        state["control"] = {"state": "TELEOP" if control.get("armed") else "HOLD" if control.get("enabled") else "READY",
+        state["control"] = {"state": "REPLAY" if control.get("owner") == "REPLAY" else "TELEOP" if control.get("armed") else "HOLD" if control.get("enabled") else "READY",
                             "source_stale": not connected, "management_active": bool(self.manager_token),
                             "owner": control.get("owner", "NONE"), "enabled": bool(control.get("enabled")),
                             "armed": bool(control.get("armed")), "can_enable": bool(can_enable),
@@ -872,7 +889,7 @@ class VirtualRuntime(VisionRuntimeMixin):
             self.record_event_start = self.robot_clock_total
             self.record_ev_drop = self.robot_parts["health"].get("ev_drop", 0)
             result = self.records.start(name, "wearable", self.robot_hello["boot_id"] + ":" + str(self.robot_parts["imu"]["wearable_boot"]),
-                                        self.robot_config_id, self.executor_kind, "robot-usb-v3" if self.powered else "robot-usb-v2", metadata=self.metadata())
+                                        self.robot_config_id, self.executor_kind, "robot-usb-v4" if self.powered else "robot-usb-v2", metadata=self.metadata())
             self.append_robot_sample(self.clock())
             if self.direct_observation:
                 self.records.note_event({**deepcopy(self.direct_observation), "t_ms": self.robot_clock_total,
@@ -898,9 +915,9 @@ class VirtualRuntime(VisionRuntimeMixin):
             violations.append("历史回放仅允许虚拟执行端，请先停止并明确切换为虚拟执行端")
         metadata, frames = record.get("metadata") or {}, record["frames"]
         known_executor = (metadata.get("executor") == "virtual"
-                          or metadata.get("schema_version") in (4, 5) and metadata.get("executor") == "robot_no_power"
+                          or metadata.get("schema_version") in (4, 5, 6) and metadata.get("executor") == "robot_no_power"
                           and metadata.get("output_locked") is True
-                          or metadata.get("schema_version") == 5 and metadata.get("executor") == "robot_powered"
+                          or metadata.get("schema_version") in (5, 6) and metadata.get("executor") == "robot_powered"
                           and profile_hash_valid(metadata.get("profile_hash")))
         if self.robot_link is not None or self.robot_last_output and self.robot_last_output["stage"] in ("holding", "unknown"):
             violations.append("实体执行端须停止、明确释放PWM并断开运动控制后才能虚拟回放")
@@ -943,6 +960,7 @@ class VirtualRuntime(VisionRuntimeMixin):
             return
         state = self.robot_snapshot()
         self.record_seq += 1
+        append_started = time.monotonic()
         finished = self.records.append(self.robot_hello["boot_id"] + ":" + str(self.robot_parts["imu"]["wearable_boot"]),
                             state["config_id"], self.robot_clock_total,
                             {"seq": self.record_seq, "requested": state["joint_state"]["requested"],
@@ -954,6 +972,7 @@ class VirtualRuntime(VisionRuntimeMixin):
                              "clock_domain": "robot_monotonic_extended", "pc_received_ns": self.robot_pc_received_ns,
                              "pc_elapsed_ms": round((now - self.started) * 1000),
                              "imu_seq": self.robot_parts["imu"]["wearable_seq"], "device_ms": self.robot_parts["imu"]["ms"]})
+        self.diagnostics["record_append_max_ms"] = max(self.diagnostics["record_append_max_ms"], (time.monotonic()-append_started)*1000)
         if finished:
             self.last_recording = finished
         self.robot_record_snapshot = self.robot_parts["control"]["snapshot_id"]
@@ -1022,6 +1041,7 @@ class VirtualRuntime(VisionRuntimeMixin):
         while True:
             deadline += .02
             await asyncio.sleep(max(0., deadline - self.clock()))
+            self.diagnostics["loop_max_lag_ms"] = max(self.diagnostics["loop_max_lag_ms"], max(0., self.clock()-deadline)*1000)
             self.step()
             if self.clock() - deadline > .1:
                 deadline = self.clock()
@@ -1032,6 +1052,7 @@ def create_virtual_app(db_path=None, config_path=None, executor_kind="virtual"):
     @asynccontextmanager
     async def lifespan(application):
         runtime = VirtualRuntime(database, config_path or os.environ.get("MOTIONARM_VIRTUAL_CONFIG"))
+        await asyncio.wrap_future(runtime.physical_runs.logs.ensure())
         runtime.executor_kind = executor_kind
         application.state.motionarm = runtime
         application.state.vision_client = VisionClient(ROOT)
@@ -1049,6 +1070,7 @@ def create_virtual_app(db_path=None, config_path=None, executor_kind="virtual"):
             with suppress(asyncio.CancelledError):
                 await task
             runtime.records.db.close()
+            await runtime.physical_runs.logs.close()
 
     app = FastAPI(title="MotionArm Virtual Console", lifespan=lifespan)
     def rt():
@@ -1380,6 +1402,33 @@ def create_virtual_app(db_path=None, config_path=None, executor_kind="virtual"):
                 rt().tokens.pop(next(iter(rt().tokens)))
             rt().tokens[token] = (record["id"], now + 30)
         return {"ok": not violations, "violations": violations, "preflight_id": token}
+
+    @app.post("/api/physical-replays/preflight")
+    async def physical_preflight(body: dict = Body(...)):
+        return await rt().physical_runs.preflight(body.get("record_id"))
+
+    @app.post("/api/physical-replays/upload")
+    async def physical_upload(body: dict = Body(...)):
+        return await rt().physical_runs.upload(body)
+
+    @app.post("/api/physical-replays/start")
+    async def physical_start(body: dict = Body(...)):
+        return await rt().physical_runs.start(body)
+
+    @app.post("/api/physical-replays/stop")
+    async def physical_stop():
+        await rt().stop_control("实体回放停止")
+        return {"ok": True}
+
+    @app.get("/api/physical-replays/runs")
+    async def physical_run_list():
+        return await asyncio.wrap_future(rt().physical_runs.logs.get())
+
+    @app.get("/api/physical-replays/runs/{run_id}")
+    async def physical_run(run_id: str):
+        row = await asyncio.wrap_future(rt().physical_runs.logs.get(run_id))
+        if not row: error("实体执行日志不存在", "RUN_NOT_FOUND", 404)
+        return row
 
     @app.post("/api/replays/start")
     async def start_replay(body: dict = Body(...)):

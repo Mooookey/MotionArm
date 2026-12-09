@@ -1,8 +1,8 @@
 > 2026-12-01 操作更新：B 改为按住夹紧、松开打开；A 仍点击开始/暂停。闭合周期最多 30000ms（含推进），超时或 STOP/失效/断链请求打开；持续按住不续期、不自动重夹，打开到位且松开后重新按下才开始新周期。仅请求开爪，不关闭承重轴 PWM。实体需重新烧录 robot 3.1.0-powered-trial（无动力为 2.1.0）；wearable 无需为此更新。下方既有现场记录及历史录制保留原按键语义，不表示新版已经实物验收。
 
-# 当前通信协议：ESP-NOW v2 / robot USB v2、v3
+# 当前通信协议：ESP-NOW v2 / robot USB v2、v4
 
-ESP-NOW v2同时用于无动力与 [小范围有动力空载](18_Powered_Empty_Trial.md)，无线字节和控制坐标不变。robot USB v2仅用于无动力，显式有动力构建使用下述v3。旧24字节协议、deadman、mode和速度控制设计见 [归档](archive/Communication_Protocol_Pre_V2.md)，当前两端拒绝旧协议。
+ESP-NOW v2同时用于无动力与 [有动力空载](18_Powered_Empty_Trial.md)，无线字节和控制坐标不变。robot USB v2仅用于无动力，显式有动力构建使用v4，新增整包上传和本地单次回放。下述v3内容保留原字段依据；v4新增契约、MAR1字节布局和能力绑定见 [实体回放](19_Physical_Replay.md)。旧24字节协议、deadman、mode和速度控制设计见 [归档](archive/Communication_Protocol_Pre_V2.md)，当前两端拒绝旧协议。
 
 ## ESP-NOW
 
@@ -46,11 +46,11 @@ robot使用115200 8N1、LF、每行最多512字节（含LF）、`v=2`。PC先发
 
 ## Web
 
-`GET /api/status`与`/ws/telemetry`及新录制为schema5，保留input/imu/buttons/executor/control/joint_state/recording/replay、health/gripper，新增有动力output和人工观察记录。requested/output_target均是软件目标，实体时来自robot，measured始终null。旧schema2/3/4录制按原数据保留，只按明确的保存目标在虚拟执行端回放。
+`GET /api/status`与`/ws/telemetry`及新录制为schema6，保留input/imu/buttons/executor/control/joint_state/recording/replay、health/gripper/output和人工观察记录，增加独立physical_replay。requested/output_target均是软件目标，实体时来自robot，measured始终null。旧schema2–5录制原样保留；只有当前profile匹配的完整实体schema5/6记录可经新实体预检生成派生执行包，其余记录仍按原语义查看、导出或虚拟回放。
 
 执行端选择、连接、初始化和停止使用`/api/executor/*`，虚拟旧接口仅在virtual模式可用。浏览器管理心跳250ms/750ms租约；后端→robot心跳100ms，robot本地300ms失效。实时按钮和目标只走ESP-NOW。
 
-## 有动力 robot USB v3
+## 有动力 robot USB v3 字段依据（历史版本）
 
 仅显式 `RobotMode powered` 构建使用230400 8N1、LF、每行含LF≤512字节。hello/hello_ack的v和protocol_version均为3，mode=robot_powered，额外返回profile_hash；启动output_locked=true。客户端须匹配实际MAC、模式、版本和本次配置哈希，不降级连接。hello停止并清参考，不恢复使能或控制权，已经保持的承重PWM按当前输出状态如实报告。
 
@@ -72,3 +72,11 @@ Web对应POST `/api/executor/prepare|enable-output|test-joint|disable-output|acc
 有动力`POST /api/executor/initialize`可显式携带`direct_observation:true`和非空`note`，仅在当前boot/配置/管理会话匹配、PWM保持、诊断结束、有效稳定输入且无录制/回放冲突时接纳。该路径省去人工逐轴验收门槛，仍下发相同robot init并保持暂停；普通初始化仍要求逐轴观察结果。`control.observation_ready`报告该路径当前是否可用。成功接纳后记录OPERATOR_DIRECT_OBSERVATION事件及metadata.direct_observation，列出未验收轴，不改acceptance的passed含义；停止/失效/会话变化撤销，不自动恢复。当前观察配置速度15°/s、加速度参数30°/s²，范围底座±45°、双臂20～60°。
 
 实体当前profile的mapping_version为`coordinated-angle-v4`、joint_signs为[-1,-1]，仅反转相对旧实体v3的底座方向。ESP-NOW v2四元数/坐标及USB v3字段布局不变，以profile_hash绑定实际控制配置；后端control.follow.version/joint_signs与配置、录制metadata反映该版本。virtual/no_power仍为v3、[+1,-1]；历史记录按保存目标及自身元数据查看，绝不以当前符号重解算旧IMU。
+
+## 有动力 robot USB v4 当前扩展
+
+v4沿用上述PWM/控制字段含义，新增有界整包回放，固件能力与客户端必须匹配，不回退接管v3。握手保留profile_hash并新增replay_version及容量，去掉重复calibration_id；无动力v2仍按原协议。
+
+快照增加replay组，仍共同boot/snapshot_id/t_ms；总预算3584B。当前最坏序列化2984B、单行最大492B（含LF），5Hz为14920B/s，占230400 8N1有效23040B/s；上传chunk_ack最多25Hz，仍保留管理/事件余量。UART拥塞丢整批快照，管理和STOP优先。姿态目标增加至6位小数以核对回放起点，单位及软件目标含义不变。
+
+replay_begin/chunk/commit只接收验证包；replay_start独立绑定boot、profile、管理会话、trajectory_id和run_id，明确开始才本地执行。REPLAY控制权与WEARABLE互斥，回放时姿态忽略、A/B任意点击停机。replay组保留最后管理设备时刻hb_ms、终态stop_ms及目标calc_ms/commit_ms；旧output.last_write_ms仍是实际PWM寄存器成功写入时间。具体字节、事件、幂等和长度规则见 [MAR1及管理契约](19_Physical_Replay.md)。

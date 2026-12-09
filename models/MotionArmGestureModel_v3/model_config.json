@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "experiment": "gesture_field_v3",
+  "architecture": "torchvision.mobilenet_v3_small",
+  "num_classes": 2,
+  "class_to_index": {
+    "open": 0,
+    "closed": 1
+  },
+  "weights_file": "weights.pth",
+  "weights_sha256": "6d6e312c9111694a91a40a258db836e490b8cc21f23111e66577687c81ffb444",
+  "input": {
+    "shape": [
+      1,
+      3,
+      224,
+      224
+    ],
+    "layout": "NCHW",
+    "dtype": "float32",
+    "color": "RGB",
+    "resize": "whole_image_bilinear",
+    "antialias": true,
+    "center_crop": false,
+    "scale": "0_1_before_normalization",
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "camera_roi": {
+    "type": "left_square",
+    "side_fraction_of_min_dimension": 0.85,
+    "x": 0,
+    "y": "centered",
+    "reference_frame": [
+      1280,
+      720
+    ],
+    "reference_roi": [
+      0,
+      54,
+      612,
+      612
+    ],
+    "mirror": false,
+    "saved_dataset_images_already_cropped": true
+  },
+  "output": {
+    "type": "logits",
+    "probabilities": "softmax_dim_1"
+  },
+  "scope": "one_person_right_hand_open_closed_no_presence_detector"
+}
