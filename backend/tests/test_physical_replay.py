@@ -70,27 +70,29 @@ class CompilerTests(unittest.TestCase):
             before = canonical(record)
             result = compile_record(record, PROFILE, HASH, [0,45,45])
             events = decode_package(result['payload'], PROFILE, HASH)['events']
-            self.assertLessEqual(events[1][0]-events[0][0], 5000)
+            self.assertGreater(events[1][0]-events[0][0], 5000)
+            self.assertLessEqual(events[1][0]-events[0][0], 30000)
             self.assertEqual(canonical(record), before)
 
-    def test_all_nodes_kept_only_extend_time_and_float32_curves_validated(self):
+    def test_original_timestamps_and_limits_preserved_without_mutating_source(self):
         record = source_record(301)
-        record["frames"][150]["output_target"]["base_yaw_deg"] = 45
         before = canonical(record)
         package = compile_record(record, PROFILE, HASH, [-45, 20, 60])
-        self.assertEqual(package["source_knots"], 301)
-        self.assertEqual(len(package["knots"]), 302)
-        self.assertLessEqual(len(package["payload"]), 16384)
-        extrema(package["knots"], PROFILE)
-        speed, acceleration = extrema(package["knots"], PROFILE)
-        self.assertLessEqual(speed, PROFILE["speed_deg_s"]*.85)
-        self.assertLessEqual(acceleration, PROFILE["acceleration_deg_s2"]*.75)
-        for index, (left, right) in enumerate(zip(package["knots"][1:], package["knots"][2:])):
-            self.assertGreaterEqual(right[0]-left[0], 200)
-            self.assertEqual((right[0]-left[0]) % 20, 0)
-        self.assertEqual(package["knots"][151][1][0], 45)
+        self.assertEqual(package['source_knots'], 301)
+        self.assertEqual(len(package['knots']), 302)
+        self.assertEqual(package['motion_duration_ms']-package['entry_duration_ms'], record['duration_ms'])
+        for knot, frame in zip(package['knots'][1:], record['frames']):
+            self.assertEqual(knot[0]-package['entry_duration_ms'], frame['t_ms'])
+        extrema(package['knots'], PROFILE)
+        self.assertLessEqual(package['tracking_error_deg'], 3.00001)
         self.assertEqual(canonical(record), before)
-        self.assertEqual(package["source_sha256"], sha256(before).hexdigest())
+        self.assertEqual(package['source_sha256'], sha256(before).hexdigest())
+
+    def test_impossible_original_speed_is_rejected_instead_of_silently_slowed(self):
+        record = source_record(40)
+        record['frames'][20]['output_target']['base_yaw_deg'] = 45
+        with self.assertRaisesRegex(ValueError, '原速回放'):
+            compile_record(record, PROFILE, HASH, [0,45,45])
 
     def test_reject_source_corruption_and_hidden_curve_extrema(self):
         for modify in (lambda r: r.update(status="interrupted"),
@@ -113,14 +115,13 @@ class CompilerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extrema([(0, [44,45,45], [20,0,0]), (1000, [44,45,45], [-20,0,0])], PROFILE)
 
-    def test_real_five_second_open_is_not_stretched_with_motion(self):
+    def test_legacy_source_open_event_is_preserved_with_thirty_second_replay_cap(self):
         record = source_record(40)
         record["events"] = [{"event_seq": 1, "code": "GRIPPER_CLOSE", "t_ms": 200},
                             {"event_seq": 2, "code": "GRIPPER_AUTO_OPEN", "t_ms": 5200}]
         for frame in record["frames"]:
             frame["gripper"]["cycle_id"] = int(frame["t_ms"] >= 200)
             frame["requested"]["gripper_open_ratio"] = 0 if 200 <= frame["t_ms"] < 5200 else 1
-        record["frames"][20]["output_target"]["base_yaw_deg"] = 45
         compiled = compile_record(record, PROFILE, HASH, [0,45,45])
         events = decode_package(compiled["payload"], PROFILE, HASH)["events"]
         self.assertEqual(events[1][0]-events[0][0], 5000)

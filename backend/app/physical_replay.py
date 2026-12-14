@@ -11,6 +11,7 @@ HEADER = struct.Struct("<4sHHHHIII32s32sH6x")
 KNOT = struct.Struct("<I6f")
 EVENT = struct.Struct("<IIB3x")
 MAX_BYTES, MAX_KNOTS, MAX_EVENTS = 16384, 512, 128
+REPLAY_GRIP_LIMIT_MS = 30000
 RANGE_EPS, SPEED_EPS, ACCEL_EPS = 1e-5, 1e-4, 1e-3
 
 
@@ -221,6 +222,66 @@ def decode_package(payload, profile, identity):
     return {"knots": knots, "events": events, "source_sha256": source_sha.hex(), "duration_ms": duration}
 
 
+def original_time_curve(original, positions, profile):
+    """Fit bounded C1 Hermite curves on the original timestamps, never dilate time.
+
+    Bezier derivative control points bound velocity everywhere; endpoint
+    accelerations bound the linear acceleration everywhere. L1 fitting keeps
+    saved targets close, with a hard 3 degree maximum tracking error.
+    """
+    from scipy.optimize import linprog
+    from scipy.sparse import lil_matrix
+    n = len(original)
+    rows, rhs = [], []
+    def constraint(terms, bound):
+        rows.append(terms); rhs.append(bound)
+    for i in range(n-1):
+        h = (original[i+1]-original[i])/1000
+        middle = {i: -3/h, i+1: 3/h, n+i: -1, n+i+1: -1}
+        a0 = {i: -6/h**2, i+1: 6/h**2, n+i: -4/h, n+i+1: -2/h}
+        a1 = {i: 6/h**2, i+1: -6/h**2, n+i: 2/h, n+i+1: 4/h}
+        for terms, bound in ((middle, profile['speed_deg_s']*.98),
+                             (a0, profile['acceleration_deg_s2']*.95),
+                             (a1, profile['acceleration_deg_s2']*.95)):
+            constraint(terms, bound)
+            constraint({k: -v for k, v in terms.items()}, bound)
+    for i in range(n):
+        constraint({i: 1, 2*n+i: -1}, 0)
+        constraint({i: -1, 2*n+i: -1}, 0)
+    matrix = lil_matrix((len(rows), 3*n))
+    for i, terms in enumerate(rows):
+        for j, value in terms.items(): matrix[i,j] = value
+    matrix = matrix.tocsr()
+    fitted, velocities = [[0.]*3 for _ in original], [[0.]*3 for _ in original]
+    for axis, (lo, hi) in enumerate(profile['operating_limits_deg']):
+        bounds = [(lo, hi)]*n + [(-profile['speed_deg_s']*.98, profile['speed_deg_s']*.98)]*n + [(0,3)]*n
+        bounds[0] = (positions[0][axis], positions[0][axis])
+        bounds[n-1] = (positions[-1][axis], positions[-1][axis])
+        bounds[n] = bounds[2*n-1] = (0,0)
+        axis_rhs = rhs[:]
+        from scipy.sparse import vstack
+        range_matrix = lil_matrix((4*(n-1),3*n))
+        range_rhs = []
+        for j in range(n-1):
+            h = (original[j+1]-original[j])/1000
+            for k, terms in enumerate(({j:1,n+j:h/3}, {j+1:1,n+j+1:-h/3})):
+                for col,value in terms.items():
+                    range_matrix[4*j+2*k,col] = value
+                    range_matrix[4*j+2*k+1,col] = -value
+                range_rhs.extend((hi,-lo))
+        axis_matrix = vstack((matrix,range_matrix.tocsr()))
+        for i in range(n):
+            axis_rhs[-2*n+2*i] = positions[i][axis]
+            axis_rhs[-2*n+2*i+1] = -positions[i][axis]
+        result = linprog([0.]*(2*n)+[1.]*n, A_ub=axis_matrix, b_ub=axis_rhs+range_rhs, bounds=bounds, method='highs')
+        if not result.success:
+            raise ValueError('原速回放无法在3°平滑偏差及现有限速内完成；请重新录制更平顺的动作')
+        for i in range(n):
+            fitted[i][axis], velocities[i][axis] = f32(result.x[i]), f32(result.x[n+i])
+    error = max(abs(fitted[i][a]-positions[i][a]) for i in range(n) for a in range(3))
+    return fitted, velocities, error
+
+
 def compile_record(record, profile, identity, start):
     events = source_events(record, profile, identity)
     if len(start) != 3 or any(not number(v) or not lo <= v <= hi for v, (lo, hi) in zip(start, profile["operating_limits_deg"])):
@@ -229,22 +290,15 @@ def compile_record(record, profile, identity, start):
     positions = [[f32(v) for v in start]] + [[f32(f["output_target"][k]) for k in POSE] for f in frames]
     original = [f["t_ms"] for f in frames]
     def tick(ms): return max(20, math.ceil(ms/20)*20)
-    durations = [1000] + [tick(b-a) for a, b in zip(original, original[1:])]
-    for _ in range(16):
-        times = [0]
-        for dt in durations: times.append(times[-1]+dt)
-        if times[-1] >= 2**31: raise ValueError("重定时后轨迹过长")
-        knots = list(zip(times, positions, tangents(times, positions)))
-        speed, accel = extrema(knots, profile, enforce=False)
-        # Leave room for float32 evaluation and normal commit scheduling jitter.
-        # Profile limits remain the independent hard validation boundary.
-        factor = max(speed/(profile["speed_deg_s"]*.85), math.sqrt(accel/(profile["acceleration_deg_s2"]*.75)))
-        if factor <= .9999: break
-        durations = [tick(dt*max(1.001, factor*1.002)) for dt in durations]
-    else: raise ValueError("轨迹重定时不能满足约束")
-    def remap(stamp):
-        i = min(len(original)-2, max(0, bisect_right(original, stamp)-1))
-        return round(times[i+1]+(stamp-original[i])/(original[i+1]-original[i])*(times[i+2]-times[i+1]))
+    fitted, velocities, tracking_error = original_time_curve(original, positions[1:], profile)
+    # Only the approach to the first recorded pose has its own duration.
+    distance = max(abs(a-b) for a,b in zip(positions[0], fitted[0]))
+    entry = tick(max(1000, 1.5*distance/(profile['speed_deg_s']*.98)*1000,
+                     math.sqrt(6*distance/(profile['acceleration_deg_s2']*.95))*1000))
+    times = [0] + [entry+t for t in original]
+    knots = [(0, positions[0], [0.,0.,0.])] + list(zip(times[1:], fitted, velocities))
+    extrema(knots, profile)
+    def remap(stamp): return entry+stamp
     compiled_events, close_at = [], None
     for stamp, cycle, kind in events:
         stamp = remap(stamp)
@@ -253,10 +307,10 @@ def compile_record(record, profile, identity, start):
                 raise ValueError("重定时后下一夹爪周期没有足够软件打开时间")
             close_at = stamp
         elif close_at is not None:
-            stamp = min(stamp, close_at+5000)
+            stamp = min(stamp, close_at+REPLAY_GRIP_LIMIT_MS)
         compiled_events.append((stamp, cycle, kind))
-    if events and events[-1][2] == 1 and close_at+5000 < times[-1]:
-        compiled_events.append((close_at+5000, events[-1][1], 2))
+    if events and events[-1][2] == 1 and close_at+REPLAY_GRIP_LIMIT_MS < times[-1]:
+        compiled_events.append((close_at+REPLAY_GRIP_LIMIT_MS, events[-1][1], 2))
     compiled_events.append((times[-1], 0, 2))
     if len(compiled_events) > MAX_EVENTS: raise ValueError("夹爪事件超容量")
     source_hash = sha256(canonical(record)).hexdigest()
@@ -269,4 +323,5 @@ def compile_record(record, profile, identity, start):
             "knots": decoded["knots"], "knot_count": len(knots), "source_knots": len(frames), "event_count": len(compiled_events),
             "source_duration_ms": original[-1], "motion_duration_ms": times[-1], "entry_duration_ms": times[1],
             "estimated_duration_ms": times[-1]+1000,
-            "changes": ["保留全部软件目标节点；20ms网格仅延长时间", "编译预留15%速度及25%加速度裕度，profile硬限不变", "首帧以有限Hermite轨迹衔接", "夹爪真实5秒保护并补充末尾OPEN；源记录保持原样"]}
+            "tracking_error_deg": tracking_error,
+            "changes": ["原录制时间轴1×执行，夹爪事件与原记录同步", f"约束平滑最大目标偏差 {tracking_error:.3f}°（上限3°），原始记录不修改", "保留2%速度及5%加速度裕度，profile硬限不变", "仅首点衔接及末尾开爪另计时间；每次夹持最多30秒"]}

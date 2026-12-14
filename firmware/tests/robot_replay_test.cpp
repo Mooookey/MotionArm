@@ -93,8 +93,8 @@ int main() {
   // The same local deadline path applies to replay events without any host.
   now+=20;receive();c.tick(now);assert(c.replayClose(now));const uint32_t closedAt=now;
   assert(!c.replayClose(now+100));assert(c.gripStarted==closedAt);
-  now=closedAt+4999;c.tick(now);assert(c.openReq==0);
-  now=closedAt+5000;c.tick(now);assert(c.openReq==1&&sameError(c.gripReason,"GRIPPER_TIMEOUT"));
+  now=closedAt+29999;c.tick(now);assert(c.openReq==0);
+  now=closedAt+30000;c.tick(now);assert(c.openReq==1&&sameError(c.gripReason,"GRIPPER_TIMEOUT"));
   assert(!c.replayClose(now));
   std::cout<<"local run gates, counter/manager/input/overrun stop, terminal retention and alternating latency completed\n";
   std::cout<<"MAR1 golden, SHA/CRC, explicit layout, full Hermite bounds and upload idempotency passed\n";

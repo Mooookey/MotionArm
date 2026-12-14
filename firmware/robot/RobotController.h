@@ -76,7 +76,7 @@ class Controller {
   bool replayClose(uint32_t now) {
     serviceDeadline(now);
     if(!gripCanClose()){event("GRIPPER_CLOSE_BLOCKED",now);return false;}
-    closeGrip(now);gripDeadlineMs_=5000;return true;
+    closeGrip(now);return true;
   }
   void replayOpen(const char *why,uint32_t now) { requestOpen(why,now); }
   void seedStartupOutput() {

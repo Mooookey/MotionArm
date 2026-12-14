@@ -302,7 +302,7 @@ class PhysicalReplays:
         run_id = uuid4().hex
         self.run = {k: deepcopy(plan[k]) for k in ("record_id", "trajectory_id", "profile_hash", "source_sha256", "payload_sha256", "source_duration_ms", "motion_duration_ms", "entry_duration_ms", "source_robot_boot", "source_wearable_boot")}
         self.run.update(run_id=run_id, status="starting", known=False, reason=None, started_ms=int(time.time()*1000), finished_ms=None,
-                        compiler_version=1, replay_version=1, events=[], final_state=None)
+                        compiler_version=3, replay_version=1, events=[], final_state=None)
         self.run.update(robot_boot=frozen[2], robot_mac=self.rt.robot_hello.get("mac"), manager_session=frozen[3],
                         wearable_boot=self.rt.robot_parts["imu"]["wearable_boot"], started_robot_ms=self.rt.robot_clock_raw,
                         pc_requested_ns=time.monotonic_ns())

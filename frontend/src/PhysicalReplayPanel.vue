@@ -64,7 +64,7 @@ watch(() => replay.value?.phase, (phase, before) => {
   <section class="panel physical-replay-panel" aria-labelledby="physical-replay-title">
     <div class="panel-heading"><div><h2 id="physical-replay-title">实体单次回放 <span class="tiny-tag">ROBOT LOCAL · 1×</span></h2><p>三轴 + 夹爪，整段上传后由 robot 本地执行。预检、上传和开始是三个独立操作。</p></div><button class="stop-button" :disabled="!powered" @click="emit('stop')">■ 停止并请求开爪</button></div>
     <div class="physical-replay-content">
-      <p>仅当前配置的完整实体记录可执行；保留全部保存目标点，以 15°/s、30°/s² 重定时，衔接首点和整段动作可能延长。历史 IMU / 按钮不重新解释或执行。</p>
+      <p>仅当前配置的完整实体记录可执行；按原录制时间轴 1× 回放，夹爪时刻同步；关节轨迹在原限速内平滑，最大目标偏差 3°。仅首点衔接和末尾开爪另计时间。历史 IMU / 按钮不重新解释或执行。</p>
       <p v-if="!powered" class="amber">当前为虚拟或无动力执行端，仅可查看。实体回放不会自动切换来源、使能 PWM 或初始化。</p>
       <p v-if="problem" class="amber">{{ problem }}</p>
       <p>已选记录：<strong>{{ record?.name ?? '未选择' }}</strong></p>
@@ -75,7 +75,7 @@ watch(() => replay.value?.phase, (phase, before) => {
       <ul v-if="plan?.changes.length"><li v-for="change in plan.changes" :key="change">{{ change }}</li></ul>
       <div class="physical-replay-state" role="status"><strong>{{ physicalPhaseLabel(replay) }}</strong><span>{{ seconds(replay?.elapsed_ms) }} / {{ seconds(replay?.duration_ms) }}</span><progress :value="replay?.progress ?? 0" max="1"></progress><span>来源 {{ replay?.record_id ?? '—' }} · run {{ replay?.run_id ?? '—' }}</span><span v-if="replay?.reason">原因：{{ replay.reason }}</span></div>
       <ul class="physical-replay-blockers"><li v-for="blocker in replay?.blockers ?? []" :key="blocker">{{ blocker }}</li></ul>
-      <p>腕端必须在线，仅作停止联锁：任一新 A / B 点击或无线失联均中止并请求开爪。每次闭合最多 5 秒真实时间；到期强制打开时姿态可继续。结束需成功提交软件打开目标后才“软件完成”，无实体位置反馈。</p>
+      <p>腕端必须在线，仅作停止联锁：任一新 A / B 点击或无线失联均中止并请求开爪。每次闭合最多 30 秒真实时间；到期强制打开时姿态可继续。结束需成功提交软件打开目标后才“软件完成”，无实体位置反馈。</p>
       <div class="physical-run-heading"><strong>实体执行日志</strong><button class="text-button" @click="loadRuns">只读刷新日志</button></div><p v-if="logError" class="amber">{{ logError }}</p>
       <ul class="physical-run-list"><li v-for="run in runs.slice(0, 10)" :key="run.run_id"><span>{{ runLabels[run.status] ?? run.status }} · {{ run.reason ?? '—' }}</span><code>{{ run.run_id }}</code><small>源记录 {{ run.record_id }}</small><button class="text-button" @click="loadRun(run.run_id)">只读查看事件与最终状态</button></li></ul>
       <div v-if="selectedRun"><strong>{{ runLabels[selectedRun.status] ?? selectedRun.status }} · {{ selectedRun.reason ?? '—' }}</strong><p>最终已知软件状态{{ selectedRun.final_state ? '已保存，仍无实体位置反馈' : '未确认，不能推断开爪完成' }}。</p><ul><li v-for="(event, i) in selectedRun.events ?? []" :key="i">{{ String(event.message ?? event.code ?? '事件') }}</li></ul></div>

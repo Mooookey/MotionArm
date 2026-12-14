@@ -223,7 +223,7 @@ void dispatch(const cJSON *root, uint32_t now) {
       "{\"v\":%u,\"type\":\"hello_ack\",\"seq\":%lu,\"role\":\"robot\",\"protocol_version\":%u,"
 #if MOTIONARM_POWERED_TRIAL
       "\"boot_id\":\"%s\",\"session_id\":\"%s\",\"mac\":\"%s\",\"mode\":\"robot_powered\","
-      "\"output_locked\":%s,\"fw_version\":\"4.1.0-cv-replay\",\"profile_hash\":\"%s\",\"capabilities\":[\"cv_gripper_v1\"],\"baud\":230400,"
+      "\"output_locked\":%s,\"fw_version\":\"4.1.1-cv-replay\",\"profile_hash\":\"%s\",\"capabilities\":[\"cv_gripper_v1\"],\"baud\":230400,"
       "\"replay_version\":1,\"max_replay_bytes\":16384,\"max_replay_knots\":512,\"max_replay_events\":128,\"chunk_bytes\":96,\"free_heap_bytes\":%lu}",
       kVersion,(unsigned long)seq,kVersion,bootId,sessionId,mac,boolean(output.locked()),kPoweredTrialProfile.hash,(unsigned long)ESP.getFreeHeap());
 #else
